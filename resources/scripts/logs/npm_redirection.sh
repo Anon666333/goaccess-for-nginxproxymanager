@@ -6,12 +6,8 @@ function npm_redirect_init(){
     archive_log="/goaccess-config/redirection/archive.log"
     active_log="/goaccess-config/redirection/active.log"
 
-    if [[ -f ${goan_config} ]]; then
-        rm ${goan_config}
-    else
-        mkdir -p "/goaccess-config/redirection/"
-        cp /goaccess-config/goaccess.conf.bak ${goan_config}
-    fi
+    mkdir -p "/goaccess-config/redirection/"
+    cp /goaccess-config/goaccess.conf.bak "$goan_config"
     if [[ -f ${nginx_html} ]]; then
         rm ${nginx_html}
     else

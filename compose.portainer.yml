@@ -1,0 +1,49 @@
+services:
+  goaccess:
+    image: ${GOACCESS_IMAGE:-ghcr.io/anon666333/goaccess-for-nginxproxymanager:v0.1.0}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7880:7880"
+    environment:
+      TZ: America/Toronto
+      LOG_TYPE: NPM
+      SKIP_ARCHIVED_LOGS: "True"
+      PROCESSING_THREADS: "1"
+      KEEP_LAST: "30"
+      PERSIST: "True"
+      RESTORE: "True"
+      DB_PATH: /opt/data/goaccess
+      BASIC_AUTH: "True"
+      BASIC_AUTH_USERNAME: ${BASIC_AUTH_USERNAME:?Set the GoAccess username}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?Set the GoAccess password}
+      INVESTIGATION_REQUIRE_AUTH: "true"
+      INVESTIGATION_ARCHIVES: "false"
+      INVESTIGATION_BACKFILL_MIB: "32"
+      INVESTIGATION_WEBHOOK_URL: ${INVESTIGATION_WEBHOOK_URL:-}
+      INVESTIGATION_WEBHOOK_PRIVATE_IP: ${INVESTIGATION_WEBHOOK_PRIVATE_IP:-}
+    volumes:
+      - /var/log/nginx-proxy-manager:/opt/log:ro
+      - goaccess-data:/opt/data
+    cpus: 0.5
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "2", "http://127.0.0.1:7880/__health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  goaccess-data:

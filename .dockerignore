@@ -1,0 +1,10 @@
+.git
+.github
+**/node_modules
+**/.env
+**/.env.local
+**/data
+**/*.sqlite
+**/*.exe
+**/test-results
+**/playwright-report

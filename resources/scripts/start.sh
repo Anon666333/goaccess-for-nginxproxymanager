@@ -21,13 +21,36 @@ echo -e "\n${goan_version}\n"
 
 ### NGINX
 echo -e "\nNGINX SETUP..."
-nginx_basic_auth
+nginx_basic_auth || exit 1
 
 if [[ ! -d "/var/www/html" ]]; then
     mkdir /var/www/html
 fi
 
-tini -s -- nginx
+mkdir -p /opt/data/goaccess || exit 1
+export INVESTIGATION_EDGE_KEY
+INVESTIGATION_EDGE_KEY=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+[ "${#INVESTIGATION_EDGE_KEY}" -eq 64 ] || exit 1
+umask 077
+printf 'proxy_set_header X-Investigation-Edge "%s";\n' "$INVESTIGATION_EDGE_KEY" > /tmp/investigation-edge.conf
+# Nginx owns authentication for both the original report and the investigation UI.
+sed "s/__BASIC_REALM__/$goan_auth_realm/g" /etc/nginx/goaccess.conf.template > /tmp/goaccess-nginx.conf
+# The edge key and password hash are unrelated to GoAccess's generated HTML.
+umask 027
+
+pids=()
+shutdown() {
+    trap '' TERM INT
+    # Stop accepting connections, then flush GoAccess and SQLite state.
+    kill -QUIT "${pids[0]}" 2>/dev/null || true
+    for pid in "${pids[@]:1}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    wait || true
+}
+trap 'shutdown; exit 0' TERM INT
+nginx -c /tmp/goaccess-nginx.conf -g 'daemon off;' &
+pids+=("$!")
+goaccess-investigation &
+pids+=("$!")
 ### NGINX
 
 ### COPY ORIGINAL BROWSERS LIST
@@ -97,3 +120,6 @@ fi
 
 #Leave container running
 wait -n
+status=$?
+shutdown
+exit "$status"

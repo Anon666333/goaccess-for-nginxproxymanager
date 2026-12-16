@@ -1,4 +1,15 @@
-FROM alpine:latest AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine AS investigation
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
+WORKDIR /build
+COPY investigation/go.mod investigation/go.sum ./
+RUN go mod download
+COPY investigation/ ./
+RUN export GOARM="${TARGETVARIANT#v}"; \
+    if [ "$TARGETARCH" != arm ]; then unset GOARM; fi; \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w" -o /out/investigation .
+FROM alpine:3.23 AS builder
 
 RUN apk add --no-cache \
         build-base \
@@ -16,8 +27,8 @@ WORKDIR /goaccess-debug
 RUN cp /goaccess-temp/goaccess.tar.gz .
 RUN tar --strip-components=1  -xzvf goaccess.tar.gz
 RUN ./configure --enable-utf8 --enable-geoip=mmdb --with-getline --enable-debug
-RUN make
-RUN make install
+RUN make -j2
+RUN make -j2 install
 
 # set up goacess
 WORKDIR /goaccess
@@ -26,10 +37,10 @@ RUN tar --strip-components=1  -xzvf goaccess.tar.gz
 RUN sed -i "s/GWSocket<\/a>/GWSocket<\/a> \/ <a href='https:\/\/tiny.one\/xgoan'>GOAN<\/a> <span>v1.1.41<\/span>/" /goaccess/resources/tpls.html
 RUN sed -i "s/bottom: 190px/bottom: 260px/" /goaccess/resources/css/app.css
 RUN ./configure --enable-utf8 --enable-geoip=mmdb --with-getline
-RUN make
-RUN make install
+RUN make -j2
+RUN make -j2 install
 
-FROM alpine:latest
+FROM alpine:3.23
 RUN apk add --no-cache \
         bash \
         nginx \
@@ -55,7 +66,11 @@ COPY /assests/maxmind/GeoLite2-ASN.mmdb /goaccess-config/GeoLite2-ASN.mmdb
 COPY /assests/maxmind/GeoLite2-Country.mmdb /goaccess-config/GeoLite2-Country.mmdb
 
 # set up nginx
-COPY /resources/nginx/nginx.conf /etc/nginx/nginx.conf
+COPY /resources/nginx/nginx.conf /etc/nginx/goaccess.conf.template
+COPY /resources/nginx/*-*.conf /etc/nginx/
+COPY --from=investigation /out/investigation /usr/local/bin/goaccess-investigation
+COPY LICENSE /usr/share/licenses/goaccess-wrapper/LICENSE
+COPY --from=builder /goaccess/COPYING /usr/share/licenses/goaccess/COPYING
 ADD /resources/nginx/.htpasswd /opt/auth/.htpasswd
 
 # goaccess logs
@@ -68,7 +83,12 @@ COPY /resources/scripts/start.sh start.sh
 RUN chmod +x start.sh
 
 # store archives
-RUN mkdir -p /goaccess-logs/archives
+RUN addgroup -S -g 10001 goan && adduser -S -D -H -u 10001 -G goan goan \
+    && mkdir -p /goaccess-logs/archives /var/www/html /opt/data/goaccess \
+    && chown -R 10001:10001 /goaccess-logs /goaccess-config /var/www/html /opt/data /opt/auth
+ENV INVESTIGATION_DATA=/opt/data/requests INVESTIGATION_CITY_DB=/goaccess-config/GeoLite2-City.mmdb INVESTIGATION_ASN_DB=/goaccess-config/GeoLite2-ASN.mmdb GOMEMLIMIT=88MiB GOMAXPROCS=1
+USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD curl -fsS --max-time 2 http://127.0.0.1:7880/__health || exit 1
 
 VOLUME ["/opt/log"]
 

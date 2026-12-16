@@ -1,3 +1,10 @@
 **/.DS_Store
 x/
 goan-dev/
+
+.env
+investigation/data/
+*.exe
+node_modules/
+test-results/
+playwright-report/

@@ -1,121 +1,100 @@
-name: branch build & push
+name: Validate and publish traffic monitor
 
 on:
   push:
-    paths-ignore:
-    - 'README.md'
-    tags: [ 'v*.*.*' ]
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
   workflow_dispatch:
 
-env:
-  REGISTRY: docker.io
-  IMAGE_NAME: ${{ secrets.DOCKERHUB_IMAGE_NAME }}
+permissions:
+  contents: read
 
 jobs:
-  build:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: investigation/go.mod
+          cache-dependency-path: investigation/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test backend and cross-build supported architectures
+        working-directory: investigation
+        run: |
+          go vet ./...
+          go test -race -coverprofile=coverage.out ./...
+          for arch in amd64 arm64 arm; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOARM=7 go build -trimpath -o "/tmp/investigation-$arch" .
+          done
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Prepare browser and baseline
+        run: |
+          mkdir -p validation-results
+          npm install --no-save --ignore-scripts playwright@1.57.0
+          npx playwright install --with-deps chromium
+          git init /tmp/goaccess-upstream-baseline
+          git -C /tmp/goaccess-upstream-baseline fetch --depth=1 https://github.com/xavier-hernandez/goaccess-for-nginxproxymanager.git 2889a974dd7c3b4c4e5ce3ca0c90abdb870a5311
+          git -C /tmp/goaccess-upstream-baseline checkout --detach FETCH_HEAD
+          docker build -t upstream-baseline /tmp/goaccess-upstream-baseline
+      - name: Verify upstream baseline
+        run: bash validation/container.sh upstream-baseline 17879 baseline
+      - name: Build candidate and validate Compose
+        run: |
+          docker build -t traffic-monitor:verify .
+          export BASIC_AUTH_USERNAME=fixture BASIC_AUTH_PASSWORD=synthetic
+          docker compose -f compose.portainer.yml config --quiet
+      - name: Validate container, browser journeys and performance
+        run: bash validation/container.sh traffic-monitor:verify 17880 enhanced
+      - name: Scan the container
+        if: always()
+        uses: aquasecurity/trivy-action@0.34.1
+        with:
+          image-ref: traffic-monitor:verify
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          output: validation-results/trivy.txt
+          exit-code: '1'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-${{ github.sha }}
+          path: |
+            validation-results/
+            investigation/coverage.out
 
-    runs-on: ubuntu-latest
-
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'Anon666333/goaccess-for-nginxproxymanager'
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-      id-token: write
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Setup Docker buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Cache Docker layers
-        uses: actions/cache@v4
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-buildx-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-
-
-      # ------------------------------------------
-      # Login to Docker Hub
-      # ------------------------------------------
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # ------------------------------------------
-      # Login to GitHub Container Registry (GHCR)
-      # ------------------------------------------
-      - name: Login to GHCR
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v4
+      - name: Verify release version matches the application
+        run: |
+          expected="v$(sed -n 's/^const version = "\(.*\)"$/\1/p' investigation/server.go)"
+          test "$GITHUB_REF_NAME" = "$expected"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      # ------------------------------------------------------
-      # Build for MAIN → latest (Docker Hub + GHCR)
-      # ------------------------------------------------------
-      - name: Production Build and push
-        if: ${{ github.ref == 'refs/heads/main' }}
-        uses: docker/build-push-action@v5
+      - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          platforms: linux/amd64,linux/arm/v7,linux/arm64/v8
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE_NAME }}:latest
-            ghcr.io/${{ github.repository_owner }}/${{ secrets.DOCKERHUB_IMAGE_NAME }}:latest
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache-new
-
-      # ------------------------------------------------------
-      # Build for TAGS → versioned tags (Docker Hub + GHCR)
-      # ------------------------------------------------------
-      - name: Production Get Tag Name
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: little-core-labs/get-git-tag@v3.0.1
-        id: tagName
-
-      - name: Production Tag Build and push
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm/v7,linux/arm64/v8
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE_NAME }}:${{ steps.tagName.outputs.tag }}
-            ghcr.io/${{ github.repository_owner }}/${{ secrets.DOCKERHUB_IMAGE_NAME }}:${{ steps.tagName.outputs.tag }}
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache-new
-
-      # ------------------------------------------------------
-      # Build for DEVELOP → develop tag (Docker Hub + GHCR)
-      # ------------------------------------------------------
-      - name: Development Build and push
-        if: ${{ github.ref == 'refs/heads/develop' }}
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm/v7,linux/arm64/v8
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/${{ secrets.DOCKERHUB_IMAGE_NAME }}:develop
-            ghcr.io/${{ github.repository_owner }}/${{ secrets.DOCKERHUB_IMAGE_NAME }}:develop
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache-new
-
-      # ------------------------------------------
-      # Move build cache
-      # ------------------------------------------
-      - name: Move cache
-        run: |
-          rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          tags: ghcr.io/anon666333/goaccess-for-nginxproxymanager:${{ github.ref_name }}
+          provenance: true
+          sbom: true
