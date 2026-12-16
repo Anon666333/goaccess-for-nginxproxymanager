@@ -38,6 +38,7 @@ CREATE TABLE events (
  id INTEGER PRIMARY KEY, ip TEXT NOT NULL, service TEXT NOT NULL, rule TEXT NOT NULL, severity INTEGER NOT NULL,
  explanation TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, occurrences INTEGER NOT NULL,
  evidence INTEGER, acknowledged INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0,
+ detected INTEGER NOT NULL,
  UNIQUE(ip,service,rule)
 );
 CREATE INDEX events_last ON events(last DESC);
@@ -55,7 +56,7 @@ CREATE TABLE tokens (
  id INTEGER PRIMARY KEY, label TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL,
  created INTEGER NOT NULL
 );
-PRAGMA user_version=1;`
+PRAGMA user_version=2;`
 
 type Store struct {
 	reader, writer *sql.DB
@@ -106,16 +107,20 @@ func (s *Store) initialize() error {
 	if err := s.writer.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("database schema %d requires a newer release", version)
 	}
-	if version == 0 {
+	if version < 2 {
+		migration := schema
+		if version == 1 {
+			migration = "ALTER TABLE events ADD COLUMN detected INTEGER NOT NULL DEFAULT 0; UPDATE events SET detected=first; PRAGMA user_version=2;"
+		}
 		tx, err := s.writer.Begin()
 		if err != nil {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err = tx.Exec(schema); err != nil {
+		if _, err = tx.Exec(migration); err != nil {
 			return err
 		}
 		if err = tx.Commit(); err != nil {

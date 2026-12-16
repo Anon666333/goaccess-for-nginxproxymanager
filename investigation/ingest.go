@@ -426,6 +426,9 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 	}
 	defer tx.Rollback()
 	var pending []Event
+	if i.notify == nil || len(i.notify.targets) == 0 {
+		cfg.WebhookEnabled = false
+	}
 	if len(rows) > 0 {
 		w, err := watches(ctx, tx)
 		if err != nil {

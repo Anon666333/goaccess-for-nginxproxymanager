@@ -179,7 +179,7 @@ async function directory(kind){
   const [p,recent]=await Promise.all([data(isIP?'visitor':'service',{[key]:value}),data('requests',{[key]:value,limit:12})]);
   main.replaceChildren(link('‹ '+views[kind],url(kind)),
     heading(p.Key,isIP?'NAT, proxies, and VPNs can share an address.':'Traffic observed for this virtual host.',
-      go('All requests','requests',{[key]:value},'button primary'),go('Watchlist matches','watchlist',{[key]:value,matches:true})),
+      go('All requests','requests',{[key]:value},'button primary'),go(count(p.WatchlistMatches)+' watchlist matches','watchlist',{[key]:value,matches:true})),
     cards({'Requests':count(p.Requests),'Successful / redirected':count(p.Success),'Failed':count(p.Failed),'Transferred':bytes(p.Bytes),
       [isIP?'Unique services':'Unique visitors']:count(isIP?p.Services:p.Visitors),[isIP?'Unique endpoints':'Recently seen visitors']:count(isIP?p.Endpoints:p.Active)}),
     panel('Activity',facts({'First seen':time(p.First),'Last seen':time(p.Last),
@@ -206,7 +206,7 @@ async function security(){
     });
     main.replaceChildren(link('‹ Security',url('security',{ip:e.IP,service:e.Service})),heading(e.Rule,e.Explanation,ack),status,
       panel('Observation',facts({'Visitor':visitor(e.IP),'Service':service(e.Service),'Severity':['','Low','Medium','High'][e.Severity],
-        'First seen':time(e.First),'Last seen':time(e.Last),'Occurrences':count(e.Occurrences)})),
+        'Detected':time(e.DetectedAt),'First seen':time(e.First),'Last seen':time(e.Last),'Occurrences':count(e.Occurrences)})),
       panel('Supporting request',requestTable(evidence.items),go('Related requests','requests',{ip:e.IP,service:e.Service,indicator:e.Rule}),
         hint('Security signals are potential indicators. Older evidence may expire under retention.')));
     return;

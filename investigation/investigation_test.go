@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,7 +226,7 @@ func TestAtomicCheckpointAndRetention(t *testing.T) {
 		t.Fatal("retention failed")
 	}
 	var version int
-	if err = db.reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
+	if err = db.reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
 		t.Fatalf("schema %d %v", version, err)
 	}
 	pressure := filepath.Join(logs, "proxy-host-3_access.log")
@@ -245,6 +246,27 @@ func TestAtomicCheckpointAndRetention(t *testing.T) {
 	poll(t, i, now)
 	if !i.metrics.Pressure.Load() || rowsCount(t, db, "requests") != 0 {
 		t.Fatalf("storage pressure did not pause ingestion (%s)", wal)
+	}
+}
+
+func TestSchemaUpgradePreservesEventHistory(t *testing.T) {
+	i, logs, dir := setupIngest(t)
+	now := time.Now().UTC()
+	writeFixture(t, filepath.Join(logs, "proxy-host-1_access.log"), fixture(now, "192.0.2.1", "test.example", "/.env", "fixture", 403), false)
+	poll(t, i, now)
+	if _, err := i.db.writer.Exec("ALTER TABLE events DROP COLUMN detected; PRAGMA user_version=1"); err != nil {
+		t.Fatal(err)
+	}
+	i.db.reader.Close()
+	i.db.writer.Close()
+	var err error
+	i.db, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := scanEvent(i.db.reader.QueryRow("SELECT " + eventColumns + " FROM events LIMIT 1"))
+	if err != nil || event.First != now.Unix() || event.DetectedAt != event.First || event.Rule != "sensitive-path" {
+		t.Fatalf("migration produced %+v (%v)", event, err)
 	}
 }
 
@@ -437,21 +459,31 @@ func TestWebhookDeliveryAndAddressPolicy(t *testing.T) {
 	if !webhookIP(netip.MustParseAddr("192.168.1.9"), netip.MustParseAddr("192.168.1.9")) {
 		t.Fatal("explicit private destination rejected")
 	}
-	var received []byte
-	code := 200
+	received := make(chan []byte, 8)
+	var code atomic.Int32
+	code.Store(200)
 	test := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
 		_, _ = b.ReadFrom(r.Body)
-		received = b.Bytes()
-		w.WriteHeader(code)
+		received <- b.Bytes()
+		w.WriteHeader(int(code.Load()))
 	}))
 	defer test.Close()
-	n := Notifier{target: test.URL, client: test.Client()}
-	if err := n.send(context.Background(), Event{Rule: "watch:1", IP: "192.0.2.1"}, false); err != nil || !bytes.Contains(received, []byte("watchlist")) {
+	n := Notifier{targets: []string{test.URL}, client: test.Client()}
+	if err := n.send(context.Background(), test.URL, Event{Rule: "watch:1", IP: "192.0.2.1"}, false); err != nil || !bytes.Contains(<-received, []byte("watchlist")) {
 		t.Fatalf("delivery: %v", err)
 	}
-	code = 503
-	if err := n.send(context.Background(), Event{}, true); err == nil {
+	n.targets = append(n.targets, test.URL+"/second")
+	if err := n.test(context.Background(), Event{}); err != nil {
+		t.Fatal(err)
+	}
+	for range n.targets {
+		if !bytes.Contains(<-received, []byte("test")) {
+			t.Fatal("missing test delivery")
+		}
+	}
+	code.Store(503)
+	if err := n.test(context.Background(), Event{}); err == nil {
 		t.Fatal("failed webhook treated as delivered")
 	}
 }

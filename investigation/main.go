@@ -33,7 +33,7 @@ func run() error {
 	defer db.writer.Close()
 	defer db.reader.Close()
 	metrics := &Metrics{}
-	notify, err := newNotifier(os.Getenv("INVESTIGATION_WEBHOOK_URL"), os.Getenv("INVESTIGATION_WEBHOOK_PRIVATE_IP"), metrics)
+	notify, err := newNotifier(os.Getenv("INVESTIGATION_WEBHOOK_URL"), os.Getenv("INVESTIGATION_WEBHOOK_URLS"), os.Getenv("INVESTIGATION_WEBHOOK_PRIVATE_IP"), metrics)
 	if err != nil {
 		return err
 	}

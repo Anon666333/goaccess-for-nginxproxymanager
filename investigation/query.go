@@ -70,6 +70,9 @@ func filters(values url.Values) (Filters, error) {
 		}
 		lo, hi := prefixRange(p)
 		add("address BETWEEN ? AND ?", lo[:], hi[:])
+		if p.Addr().Is6() {
+			add("instr(ip,':')>0")
+		}
 	}
 	if v := values.Get("internal"); v != "" {
 		if v != "true" && v != "false" {
@@ -164,6 +167,7 @@ func requestRows(ctx context.Context, db queryer, f Filters, limit int) (*sql.Ro
 }
 
 type Profile struct {
+	WatchlistMatches                                                                               int64
 	Key                                                                                            string
 	First, Last, Requests, Success, Failed, Bytes, Visitors, Services, Endpoints, Active, Internal int64
 	Location                                                                                       *Request
@@ -219,6 +223,12 @@ func profile(ctx context.Context, s *Store, field, key string) (Profile, error) 
 		Scan(&p.First, &p.Last, &p.Requests, &p.Success, &p.Failed, &p.Bytes, &p.Visitors, &p.Services, &p.Endpoints, &p.Active, &p.Internal)
 	if err != nil {
 		return p, err
+	}
+	if field != "" && p.Requests != 0 {
+		err = s.reader.QueryRowContext(ctx, "SELECT count(*) FROM requests"+where+" AND EXISTS(SELECT 1 FROM matches WHERE request=requests.id)", args...).Scan(&p.WatchlistMatches)
+		if err != nil {
+			return p, err
+		}
 	}
 	if field == "ip" && p.Requests != 0 {
 		r, e := scanRequest(s.reader.QueryRowContext(ctx, "SELECT "+requestColumns+" FROM requests"+where+" ORDER BY time DESC,id DESC LIMIT 1", args...))

@@ -126,6 +126,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if route == "export" {
 		timeout = 15 * time.Second
 	}
+	if route == "test-webhook" {
+		timeout = 5 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -291,7 +294,7 @@ func (s *Server) health(ctx context.Context) map[string]any {
 		"Indexed": m.Indexed.Load(), "Malformed": m.Malformed.Load(), "Expired": m.Expired.Load(), "ReadBytes": m.Bytes.Load(),
 		"IngestionErrors": m.Errors.Load(), "Files": m.Files.Load(), "LastScan": m.LastScan.Load(), "LastProgress": m.LastProgress.Load(),
 		"LastRequest": last, "StoragePressure": m.Pressure.Load(), "GoHeapBytes": mem.HeapAlloc, "GoSystemBytes": mem.Sys,
-		"Archives": s.archives, "IngestionEnabled": s.ingestionEnabled, "WebhookConfigured": s.notify.target != "",
+		"Archives": s.archives, "IngestionEnabled": s.ingestionEnabled, "WebhookConfigured": len(s.notify.targets) != 0, "WebhookDestinations": len(s.notify.targets),
 		"DroppedNotifications": m.DroppedNotifications.Load(), "AuthenticationEnabled": s.authRequired,
 	}
 }
@@ -611,7 +614,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 			fail(w, 400, err.Error())
 			return
 		}
-		if cfg.WebhookEnabled && s.notify.target == "" {
+		if cfg.WebhookEnabled && len(s.notify.targets) == 0 {
 			fail(w, 400, "Configure webhook destination at deployment first")
 			return
 		}
@@ -706,7 +709,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 			fail(w, 429, "Wait 15 seconds before sending another test")
 			return
 		}
-		if err = s.notify.send(ctx, Event{First: now, Last: now}, true); err != nil {
+		if err = s.notify.test(ctx, Event{First: now, Last: now}); err != nil {
 			fail(w, 502, err.Error())
 			return
 		}

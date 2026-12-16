@@ -15,7 +15,7 @@ import (
 )
 
 type Notifier struct {
-	target  string
+	targets []string
 	client  *http.Client
 	queue   chan Event
 	metrics *Metrics
@@ -69,15 +69,26 @@ func webhookTransport(allow netip.Addr) *http.Transport {
 	}
 }
 
-func newNotifier(target, private string, m *Metrics) (*Notifier, error) {
+func newNotifier(target, additional, private string, m *Metrics) (*Notifier, error) {
 	n := &Notifier{metrics: m, queue: make(chan Event, 32)}
-	if target == "" {
+	for _, address := range append([]string{target}, strings.Split(additional, ",")...) {
+		address = strings.TrimSpace(address)
+		if address == "" || contains(n.targets, address) {
+			continue
+		}
+		u, err := url.Parse(address)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(address) > 2048 {
+			return nil, errors.New("webhooks require HTTPS destinations without user information or fragments")
+		}
+		n.targets = append(n.targets, address)
+		if len(n.targets) > 4 {
+			return nil, errors.New("configure at most four webhook destinations")
+		}
+	}
+	if len(n.targets) == 0 {
 		return n, nil
 	}
-	u, err := url.Parse(target)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(target) > 2048 {
-		return nil, errors.New("INVESTIGATION_WEBHOOK_URL must be an HTTPS destination without user information or fragment")
-	}
+	var err error
 	var allow netip.Addr
 	if private != "" {
 		allow, err = netip.ParseAddr(private)
@@ -86,13 +97,12 @@ func newNotifier(target, private string, m *Metrics) (*Notifier, error) {
 		}
 		allow = allow.Unmap()
 	}
-	n.target = target
 	n.client = &http.Client{Timeout: 4 * time.Second, Transport: webhookTransport(allow), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	return n, nil
 }
 
 func (n *Notifier) enqueue(e Event) {
-	if n.target == "" {
+	if len(n.targets) == 0 {
 		return
 	}
 	select {
@@ -102,10 +112,7 @@ func (n *Notifier) enqueue(e Event) {
 	}
 }
 
-func (n *Notifier) send(ctx context.Context, e Event, test bool) error {
-	if n.target == "" {
-		return errors.New("configure a webhook URL at deployment")
-	}
+func (n *Notifier) send(ctx context.Context, target string, e Event, test bool) error {
 	kind := "security"
 	if strings.HasPrefix(e.Rule, "watch:") {
 		kind = "watchlist"
@@ -114,11 +121,11 @@ func (n *Notifier) send(ctx context.Context, e Event, test bool) error {
 		kind = "test"
 	}
 	// Deliberately omit request targets, headers, agents, and credentials.
-	payload, err := json.Marshal(map[string]any{"version": 1, "type": kind, "id": e.ID, "source_ip": e.IP, "service": e.Service, "rule": e.Rule, "severity": e.Severity, "first_seen": e.First, "last_seen": e.Last, "occurrences": e.Occurrences, "request_id": e.Evidence})
+	payload, err := json.Marshal(map[string]any{"version": 1, "type": kind, "id": e.ID, "source_ip": e.IP, "service": e.Service, "rule": e.Rule, "severity": e.Severity, "detected_at": e.DetectedAt, "first_seen": e.First, "last_seen": e.Last, "occurrences": e.Occurrences, "request_id": e.Evidence})
 	if err != nil {
 		return err
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, n.target, bytes.NewReader(payload))
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
 		return errors.New("invalid webhook request")
 	}
@@ -135,6 +142,28 @@ func (n *Notifier) send(ctx context.Context, e Event, test bool) error {
 	return nil
 }
 
+func (n *Notifier) test(ctx context.Context, event Event) error {
+	if len(n.targets) == 0 {
+		return errors.New("configure a webhook URL at deployment")
+	}
+	results := make(chan error, len(n.targets))
+	for _, target := range n.targets {
+		go func() { results <- n.send(ctx, target, event, true) }()
+	}
+	var first error
+	for range n.targets {
+		select {
+		case <-ctx.Done():
+			return errors.New("webhook test timed out")
+		case err := <-results:
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
 func (n *Notifier) run(ctx context.Context) {
 	pace := time.NewTicker(2 * time.Second)
 	defer pace.Stop()
@@ -143,14 +172,16 @@ func (n *Notifier) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case event := <-n.queue:
-			for range 3 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-pace.C:
-				}
-				if n.send(ctx, event, false) == nil {
-					break
+			for _, target := range n.targets {
+				for range 3 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-pace.C:
+					}
+					if n.send(ctx, target, event, false) == nil {
+						break
+					}
 				}
 			}
 		}

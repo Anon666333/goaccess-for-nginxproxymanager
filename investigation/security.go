@@ -92,18 +92,18 @@ func watches(ctx context.Context, db queryer) ([]Watch, error) {
 }
 
 type Event struct {
-	ID                                 int64
-	IP, Service, Rule, Explanation     string
-	Severity                           int
-	First, Last, Occurrences, Evidence int64
-	Acknowledged                       bool
+	ID                                             int64
+	IP, Service, Rule, Explanation                 string
+	Severity                                       int
+	First, Last, Occurrences, Evidence, DetectedAt int64
+	Acknowledged                                   bool
 }
 
-const eventColumns = "id,ip,service,rule,explanation,severity,first,last,occurrences,coalesce(evidence,0),acknowledged"
+const eventColumns = "id,ip,service,rule,explanation,severity,first,last,occurrences,coalesce(evidence,0),acknowledged,detected"
 
 func scanEvent(row scanner) (Event, error) {
 	var e Event
-	err := row.Scan(&e.ID, &e.IP, &e.Service, &e.Rule, &e.Explanation, &e.Severity, &e.First, &e.Last, &e.Occurrences, &e.Evidence, &e.Acknowledged)
+	err := row.Scan(&e.ID, &e.IP, &e.Service, &e.Rule, &e.Explanation, &e.Severity, &e.First, &e.Last, &e.Occurrences, &e.Evidence, &e.Acknowledged, &e.DetectedAt)
 	return e, err
 }
 
@@ -178,15 +178,15 @@ func windowSignals(ctx context.Context, tx *sql.Tx, r Request, cfg Settings) ([]
 
 func recordEvent(ctx context.Context, tx *sql.Tx, r Request, i indicator, cfg Settings, now int64) (*Event, error) {
 	var event Event
-	event, err := scanEvent(tx.QueryRowContext(ctx, `INSERT INTO events(ip,service,rule,severity,explanation,first,last,occurrences,evidence)
-		VALUES(?,?,?,?,?,?,?,1,?)
+	event, err := scanEvent(tx.QueryRowContext(ctx, `INSERT INTO events(ip,service,rule,severity,explanation,first,last,occurrences,evidence,detected)
+		VALUES(?,?,?,?,?,?,?,1,?,?)
 		ON CONFLICT(ip,service,rule) DO UPDATE SET
 		first=min(events.first,excluded.first), last=max(events.last,excluded.last),
 		occurrences=events.occurrences+1,
 		explanation=CASE WHEN excluded.last>=events.last THEN excluded.explanation ELSE events.explanation END,
 		evidence=CASE WHEN excluded.last>=events.last THEN excluded.evidence ELSE events.evidence END,
 		acknowledged=CASE WHEN excluded.last-events.last>=? THEN 0 ELSE events.acknowledged END
-		RETURNING `+eventColumns, r.IP, r.Service, i.rule, i.severity, i.description, r.Time, r.Time, r.ID, cfg.CooldownSeconds))
+		RETURNING `+eventColumns, r.IP, r.Service, i.rule, i.severity, i.description, r.Time, r.Time, r.ID, now, cfg.CooldownSeconds))
 	if err != nil {
 		return nil, err
 	}

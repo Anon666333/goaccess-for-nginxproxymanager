@@ -95,7 +95,7 @@ func redactTarget(target string, allowed []string) string {
 	p, q, hasQuery := strings.Cut(target, "?")
 	p, _, _ = strings.Cut(p, "#")
 	// Absolute-form targets may contain credentials. Never retain authority.
-	if u, e := url.Parse(p); e == nil && u.IsAbs() {
+	if u, e := url.Parse(p); e == nil && (u.IsAbs() || u.User != nil) {
 		p = u.EscapedPath()
 	}
 	if !strings.HasPrefix(p, "/") && p != "*" {
