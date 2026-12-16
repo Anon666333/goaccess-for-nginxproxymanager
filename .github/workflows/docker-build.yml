@@ -32,6 +32,8 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOARM=7 go build -trimpath -o "/tmp/investigation-$arch" .
           done
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Configure Docker Hub registry cache
+        run: bash validation/registry-cache.sh
       - name: Prepare browser and baseline
         run: |
           mkdir -p validation-results
@@ -44,6 +46,7 @@ jobs:
       - name: Verify upstream baseline
         run: bash validation/container.sh upstream-baseline 17879 baseline
       - name: Build candidate and validate Compose
+        id: candidate
         run: |
           docker build -t traffic-monitor:verify .
           export BASIC_AUTH_USERNAME=fixture BASIC_AUTH_PASSWORD=synthetic NPM_LOG_DIR=/tmp/npm-fixture-logs
@@ -53,7 +56,7 @@ jobs:
           bash validation/container.sh traffic-monitor:verify 17880 enhanced
           bash validation/container.sh traffic-monitor:verify 17881 legacy-open
       - name: Scan the container
-        if: always()
+        if: always() && steps.candidate.outcome == 'success'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: traffic-monitor:verify
@@ -98,9 +101,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Configure Docker Hub registry cache
+        run: bash validation/registry-cache.sh
       - uses: docker/setup-qemu-action@v3
         if: matrix.suffix != 'amd64'
       - uses: docker/setup-buildx-action@v3
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build the exact image to be published
         env:
           PLATFORM: ${{ matrix.platform }}
