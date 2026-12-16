@@ -49,7 +49,7 @@ Settings, rule editing, manual synchronization, emergency disable and cleanup ar
 
 ## Webhooks
 
-In **Settings → Network and notifications**, enable notifications and include the desired names in **Webhook types**. Configure the HTTPS destination in Portainer. Existing security, watchlist and test events keep their payloads.
+In **Settings → Webhooks**, add an approved destination, enable it, and select the desired types. The per-destination minimum severity applies to security and watchlist events. Cloudflare lifecycle and automation events use the selected event types. Existing event payloads keep their fields and gain a stable delivery ID. [Webhook configuration and delivery](webhooks.md)
 
 - `firewall.blocked`
 - `firewall.unblocked`
@@ -59,4 +59,4 @@ In **Settings → Network and notifications**, enable notifications and include 
 - `firewall.sync_failed`
 - `firewall.reputation_threshold`
 
-Firewall events include `type`, `actor`, `scope`, `target`, `reason`, and a Unix `timestamp`. The last event signals a score crossing 80. Automation trigger and dry-run delivery also require the rule’s notification option. Use `body.type` to route events in n8n or Theta, then use a scoped API credential for follow-up reads and explicitly authorized changes. The audit log persists results independently of the bounded in-memory delivery queue.
+Firewall events include `type`, `actor`, `scope`, `target`, `reason`, and a Unix `timestamp`. The last event signals a score crossing 80. Automation trigger and dry-run delivery also require the rule’s notification option. Use `body.type` to route events in n8n or Theta, then use a scoped API credential for follow-up reads and explicitly authorized changes. The audit log persists results independently of the bounded SQLite delivery queue.

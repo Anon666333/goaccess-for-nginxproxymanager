@@ -11,11 +11,12 @@ import (
 type Settings struct {
 	RetentionDays, DatabaseMiB, LiveSize, ActiveMinutes                                                           int
 	WindowSeconds, CooldownSeconds, Unauthorized, Forbidden, Missing, BruteForce, Scan, Rate, Endpoints, Services int
-	InternalCIDRs, QueryKeys                                                                                      []string
-	WebhookEnabled                                                                                                bool
+	InternalCIDRs, QueryKeys, ReferrerURLs                                                                        []string
+	ReferrerAnalytics, WebhookEnabled                                                                             bool
 	WebhookSeverity                                                                                               int
 	WebhookEvents                                                                                                 []string
 	internal                                                                                                      []netip.Prefix
+	publicReferrers                                                                                               map[string]bool
 }
 
 func defaults() Settings {
@@ -24,7 +25,7 @@ func defaults() Settings {
 		WindowSeconds: 60, CooldownSeconds: 300, Unauthorized: 8, Forbidden: 12, Missing: 20,
 		BruteForce: 8, Scan: 8, Rate: 180, Endpoints: 45, Services: 12,
 		InternalCIDRs: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10"},
-		QueryKeys:     []string{}, WebhookSeverity: 2, WebhookEvents: []string{"security", "watchlist"},
+		QueryKeys:     []string{}, ReferrerURLs: []string{}, WebhookSeverity: 2, WebhookEvents: []string{"security", "watchlist"},
 	}
 }
 
@@ -42,10 +43,13 @@ func (s *Settings) validate() error {
 	if s.QueryKeys == nil {
 		s.QueryKeys = []string{}
 	}
+	if s.ReferrerURLs == nil {
+		s.ReferrerURLs = []string{}
+	}
 	if s.WebhookEvents == nil {
 		s.WebhookEvents = []string{}
 	}
-	if len(s.InternalCIDRs) > 64 || len(s.QueryKeys) > 24 || len(s.WebhookEvents) > len(webhookKinds) {
+	if len(s.InternalCIDRs) > 64 || len(s.QueryKeys) > 24 || len(s.ReferrerURLs) > 64 || len(s.WebhookEvents) > len(webhookKinds) {
 		return errors.New("too many entries")
 	}
 	s.internal = nil
@@ -66,6 +70,14 @@ func (s *Settings) validate() error {
 				return errors.New("query key may contain credentials")
 			}
 		}
+	}
+	s.publicReferrers = make(map[string]bool, len(s.ReferrerURLs))
+	for _, entry := range s.ReferrerURLs {
+		origin, _, path := referrerParts(entry)
+		if origin == "" || path == "" || entry != origin+path {
+			return errors.New("referrer URL allowlist requires exact public HTTP(S) URLs without query strings or fragments")
+		}
+		s.publicReferrers[entry] = true
 	}
 	for _, kind := range s.WebhookEvents {
 		if !contains(webhookKinds, kind) {

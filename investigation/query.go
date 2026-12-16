@@ -37,14 +37,41 @@ func filters(values url.Values) (Filters, error) {
 		}
 	}
 	for _, item := range requestFilters {
-		if v := values.Get(item[0]); v != "" {
+		if v := values.Get(item[0]); v != "" && !((item[0] == "country" || item[0] == "provider") && v == "_unknown") {
 			add(item[1]+"=?", v)
 		}
+	}
+	for _, key := range []string{"device", "bot", "resource", "referrer", "referrer_host", "campaign", "campaign_source", "campaign_medium", "hour"} {
+		if value := values.Get(key); value != "" {
+			add(analyticsDimensions[key]+"=?", value)
+		}
+	}
+	if values.Get("country") == "_unknown" {
+		add("country=''")
+	}
+	if values.Get("provider") == "_unknown" {
+		add("provider=''")
+	}
+	if values.Get("asn") == "_unknown" {
+		add("asn=0")
+	}
+	if value := values.Get("flagged"); value != "" {
+		if value != "true" {
+			return f, errors.New("invalid flagged filter")
+		}
+		add("indicators NOT IN ('null','[]')")
 	}
 	for _, item := range [][2]string{{"agent", "agent"}, {"search", "target"}} {
 		if v := values.Get(item[0]); v != "" {
 			add("instr(lower("+item[1]+"),lower(?))>0", v)
 		}
+	}
+	if v := values.Get("severity"); v != "" {
+		severity, err := strconv.Atoi(v)
+		if err != nil || severity < 1 || severity > 3 {
+			return f, errors.New("invalid severity")
+		}
+		add("EXISTS(SELECT 1 FROM events e JOIN json_each(requests.indicators) i ON e.rule=i.value WHERE e.ip=requests.ip AND e.service=requests.service AND e.severity=?)", severity)
 	}
 	if v := values.Get("indicator"); v != "" {
 		add("EXISTS(SELECT 1 FROM json_each(indicators) WHERE value=?)", v)
@@ -81,7 +108,7 @@ func filters(values url.Values) (Filters, error) {
 		add("internal=?", v == "true")
 	}
 	for _, n := range [][3]string{{"status", "status", "599"}, {"category", "status", "5"}, {"asn", "asn", "4294967295"}, {"id", "id", "9223372036854775807"}} {
-		if v := values.Get(n[0]); v != "" {
+		if v := values.Get(n[0]); v != "" && !(n[0] == "asn" && v == "_unknown") {
 			value, e := strconv.ParseInt(v, 10, 64)
 			max, _ := strconv.ParseInt(n[2], 10, 64)
 			if e != nil || value < 1 || value > max || (n[0] == "status" && value < 100) {
@@ -107,7 +134,11 @@ func filters(values url.Values) (Filters, error) {
 			if e != nil {
 				return f, errors.New("time must use RFC3339")
 			}
-			add(item[1], t.Unix())
+			second := t.Unix()
+			if item[0] == "from" && t.Nanosecond() != 0 {
+				second++
+			}
+			add(item[1], second)
 		}
 	}
 	if from, to := values.Get("from"), values.Get("to"); from != "" && to != "" {
@@ -211,13 +242,16 @@ func groupRows(ctx context.Context, db queryer, expression, where, order string,
 }
 
 func profile(ctx context.Context, s *Store, field, key string) (Profile, error) {
-	p := Profile{Key: key, Groups: map[string][]Group{}}
-	args := []any{}
-	where := ""
+	f := Filters{}
 	if field != "" {
-		where = " WHERE " + field + "=?"
-		args = append(args, key)
+		f = withCondition(f, field+"=?", key)
 	}
+	return filteredProfile(ctx, s, field, key, f)
+}
+
+func filteredProfile(ctx context.Context, s *Store, field, key string, f Filters) (Profile, error) {
+	p := Profile{Key: key, Groups: map[string][]Group{}}
+	args, where := f.args, f.where
 	err := s.reader.QueryRowContext(ctx, "SELECT coalesce(min(time),0),coalesce(max(time),0),count(*),count(*) FILTER(WHERE status BETWEEN 200 AND 399),count(*) FILTER(WHERE status>=400),coalesce(sum(size),0),count(DISTINCT ip),count(DISTINCT service),count(DISTINCT path),count(DISTINCT ip) FILTER(WHERE time>=?),count(*) FILTER(WHERE internal) FROM requests"+where,
 		append([]any{time.Now().Add(-time.Duration(s.settingsNow().ActiveMinutes) * time.Minute).Unix()}, args...)...).
 		Scan(&p.First, &p.Last, &p.Requests, &p.Success, &p.Failed, &p.Bytes, &p.Visitors, &p.Services, &p.Endpoints, &p.Active, &p.Internal)
@@ -257,7 +291,14 @@ func profile(ctx context.Context, s *Store, field, key string) (Profile, error) 
 		}
 		p.Groups[group[0]] = list
 	}
-	p.Events, err = listEvents(ctx, s.reader, where, args, 10, 0)
+	ef := Filters{}
+	if field != "" {
+		ef = withCondition(ef, field+"=?", key)
+	}
+	if f.where != ef.where {
+		ef = withCondition(ef, "evidence IN (SELECT id FROM requests"+f.where+")", f.args...)
+	}
+	p.Events, err = listEvents(ctx, s.reader, ef.where, ef.args, 10, 0)
 	return p, err
 }
 

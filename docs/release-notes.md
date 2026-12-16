@@ -1,5 +1,12 @@
 # Traffic Monitor release notes
 
+## 0.3.0
+
+- Replaced the embedded Overview report with native SQLite dashboards, a locally hosted geographic map, URL-based investigations, and scoped analytics APIs.
+- Added optional referrer-origin and campaign-label capture. Deployment retains the standalone GoAccess engine for upstream-compatible reports and aggregate history.
+- Added administrator-managed webhook destinations with local Docker HTTP support, encrypted credentials, signing, per-destination event policies, persistent retries, and delivery auditing.
+- Upgraded to SQLite schema 5. Retain the data volume and back up the new webhook key alongside the existing Cloudflare encryption key. See the [upgrade guide](traffic-monitor.md#migration-and-legacy-goaccess) and [webhook setup](webhooks.md).
+
 ## 0.2.0
 
 - Added optional Cloudflare IP Access Rule management in the existing Settings and Firewall views, with account and zone discovery, external rule inventory, and synchronization health.

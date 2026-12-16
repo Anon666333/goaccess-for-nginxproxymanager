@@ -1,6 +1,6 @@
-# GoAccess Traffic Monitor 0.2.0
+# GoAccess Traffic Monitor 0.3.0
 
-Traffic Monitor adds a retained request history and passive security investigations to GoAccess for Nginx Proxy Manager. GoAccess 1.12 still produces the original aggregate report. Open it at `/analytics/` from the navigation or the Overview page. Existing redirection and error reports remain at `/redirection/` and `/error/` where enabled.
+Traffic Monitor adds a retained request history and passive security investigations to GoAccess for Nginx Proxy Manager. Overview and Analytics query the retained request index directly. GoAccess 1.12 continues to serve the standalone `/analytics/` compatibility path and optional `/redirection/` and `/error/` reports.
 
 ## Deploy on Portainer
 
@@ -40,15 +40,15 @@ Use **Settings** for runtime changes. The defaults are 30 days of indexed reques
 | `INVESTIGATION_ARCHIVES` | False. Enables supported archived NPM inputs for the request index. |
 | `INVESTIGATION_BACKFILL_MIB` | 32, range 1–256. Maximum initial bytes per plain source or decompressed gzip archive. |
 | `INVESTIGATION_CITY_DB`, `INVESTIGATION_ASN_DB` | Bundled local GeoLite2 databases by default. Mount newer operator-provided copies as read-only if overriding. |
-| `INVESTIGATION_WEBHOOK_URL` | Unset. Fixed HTTPS destination for delivery and tests. Set at deployment and enable in Settings. |
-| `INVESTIGATION_WEBHOOK_URLS` | Optional comma-separated HTTPS destinations. Up to four unique destinations across both URL settings. |
+| `INVESTIGATION_WEBHOOK_URL` | Unset. Legacy HTTPS destination. Imported on the first startup on the new schema. |
+| `INVESTIGATION_WEBHOOK_URLS` | Legacy comma-separated HTTPS destinations. Import supports up to four unique destinations across both URL settings. |
 | `INVESTIGATION_WEBHOOK_PRIVATE_IP` | Unset. Explicitly allows one RFC 1918 or IPv6 ULA destination for a local automation server. |
 | `LOG_TYPE`, `INCLUDE_PROXY_HOSTS` | Existing format and NPM host controls. The index honors the NPM host allowlist. |
 | `SKIP_ARCHIVED_LOGS` | Legacy GoAccess archive behavior. The stack disables legacy and request-index archive backfill by default. |
 | `PROCESSING_THREADS`, `KEEP_LAST`, `PERSIST`, `RESTORE`, `DB_PATH` | Aggregate engine controls. The stack uses one thread, 30 days, and persistent storage under `/opt/data/goaccess`. |
 | `INVESTIGATION_PORT`, `INVESTIGATION_EDGE_KEY` | Internal development controls. Leave these unset in the container. Nginx uses the loopback default and the entry point generates the shared edge key. |
 
-The [upstream configuration reference](../README.md#additional-environment-information) lists remaining legacy options. Aggregate GoAccess drops URL query strings by default. The request index discards query values unless the parameter name is explicitly allowlisted and rejects common credential-like names even when allowlisted. It discards HTTP referrers and collects no bodies, cookies, authorization headers, or arbitrary forwarded headers. Avoid putting secrets in paths or user-agent strings at the source.
+The [upstream configuration reference](../README.md#additional-environment-information) lists remaining legacy options. Aggregate GoAccess drops URL query strings by default. The request index discards query values unless the parameter name is explicitly allowlisted and rejects common credential-like names even when allowlisted. Settings can opt into referrer origins and individually allowlisted campaign labels. An explicitly allowlisted public referrer URL can retain its exact path. The index discards referrer queries, fragments, and credentials, and collects no bodies, cookies, authorization headers, or arbitrary forwarded headers. Avoid putting secrets in paths or user-agent strings at the source.
 
 ## Investigate requests
 
@@ -86,11 +86,11 @@ curl --fail --get 'https://traffic.example.net/api/v1/requests' \
   --data-urlencode 'service=docs.example.net' --data 'category=4&limit=50'
 ```
 
-### n8n
+## Native analytics and notifications
 
-Create an n8n Webhook node with the POST method and use its Production URL as `INVESTIGATION_WEBHOOK_URL`. Activate the workflow, enable notifications, set minimum severity and event types, and send a test from Settings. Route using `body.type` (`security`, `watchlist`, `test`) and `body.severity`. Use `body.request_id` in an authenticated HTTP Request node to load retained evidence from `/api/v1/requests?id=…`. Store the integration token in n8n credentials. The payload includes the recorded IP, service, rule, group ID, severity, occurrence count, evidence ID, and detection, first-observed, and last-observed Unix timestamps. Delivery intentionally excludes request targets and headers. Enable delivery only to a destination allowed to receive recorded IPs.
+In Overview, select an interval, traffic spike, service, status code, or country to investigate its supporting requests and security activity. Analytics adds traffic, audience, acquisition, and investigation sections. Shareable URLs preserve filters as you move between related pages. Use the filtered export in Requests for up to 10,000 rows. [REST analytics and metric definitions](analytics-api.md)
 
-Webhooks use a bounded in-memory queue, a four-second HTTP deadline, at most three attempts per destination, and pacing. Group cooldown limits repeat delivery. Unsent items may be lost if the queue fills or the container stops. The destination cannot be changed from the browser. Redirects and proxies are disabled, the dialer connects only to an IP checked after DNS resolution, and special-use addresses are blocked subject to the single private-address exception. Use a valid TLS certificate for an internal n8n server.
+Settings manages authenticated HTTP(S) webhook destinations, including local n8n, persistent delivery, individual testing, and failures. [Configuration, Docker networking, migration, and delivery details](webhooks.md)
 
 ## Reverse proxy
 
@@ -104,9 +104,15 @@ To back up, stop the stack cleanly and back up the named volume, including all S
 
 If the index is empty, confirm `LOG_TYPE`, read permission, the Settings log count, NPM's access log filename, and event time relative to retention. Malformed rows are counted without logging their contents. If only the aggregate report is empty, examine GoAccess's startup output and relevant upstream format options. If browser pages work but live updates fail, check the stream and WebSocket handling at your reverse proxy.
 
+## Migration and legacy GoAccess
+
+Schema 5 adds attribution columns and durable webhook tables. It preserves indexed requests, settings, tokens, watchlists, and Cloudflare state. Existing requests keep their previous data. New referrer and campaign dimensions cannot be recovered from already indexed rows. Previous aggregate data in the GoAccess storage directory remains readable through its standalone report. Preserve that directory and the request volume when upgrading. Preserve the existing Cloudflare encryption key and the new webhook key when backing up.
+
+GoAccess remains necessary for separate redirect and error reports, alternate log formats, aggregate-only time periods, and some upstream-specific settings. The original GoAccess process still reads configured NPM inputs, so the release keeps both processes and their storage. Native analysis uses SQLite and the app no longer embeds or links the standalone report.
+
 ## Scope and upstream synchronization
 
-Advanced indexing covers the standard NPM `proxy-host-<id>_access.log` format and recognized rotations in the mount root. GeoIP accuracy depends on the database age. Browser and OS names come from common user-agent signatures. Physically overwritten or deleted bytes cannot be recovered, and an indistinguishable overwrite cannot be proven from log text alone. Rotate by rename and let NPM reopen the file where available. Past security-window counts are based on requests in ingestion order, so a late archive import may produce incomplete historical detections. Webhook delivery is optional and non-durable. Watchlist and notification changes apply to subsequent indexing, and only retained evidence can be opened.
+Advanced indexing covers the standard NPM `proxy-host-<id>_access.log` format and recognized rotations in the mount root. GeoIP accuracy depends on the database age. Browser and OS names come from common user-agent signatures. Physically overwritten or deleted bytes cannot be recovered, and an indistinguishable overwrite cannot be proven from log text alone. Rotate by rename and let NPM reopen the file where available. Past security-window counts are based on requests in ingestion order, so a late archive import may produce incomplete historical detections. Webhook delivery is optional and stored in SQLite. Watchlist and notification changes apply to subsequent indexing, and only retained evidence can be opened.
 
 Fetch `upstream`, review its changes and licenses, then merge upstream into the fork's `main`. For a shallow clone, first run `git fetch --unshallow upstream`. The original engine assets and most format scripts remain in their upstream paths. The Go application and frontend are under `investigation/`. Revalidate both report paths and the restricted image before tagging a release. The GitHub workflow runs browser journeys and performance checks before building the release platforms. Each architecture image is smoke-tested and scanned before it is pushed. The common version tag is published after all architecture jobs pass. Never push to the upstream remote.
 

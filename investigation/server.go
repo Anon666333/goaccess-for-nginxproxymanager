@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.2.0"
+const version = "0.3.0"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
@@ -72,7 +72,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; img-src 'self'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'; img-src 'self'; base-uri 'none'; form-action 'self'")
 	if r.URL.Path == "/__ready" {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -149,6 +149,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if strings.HasPrefix(route, "webhooks/") {
+		s.serveWebhooks(w, r, route, operator, actor)
+		return
+	}
 	if strings.HasPrefix(route, "firewall/") {
 		s.serveFirewall(w, r, route, operator, clean(actor, 100))
 		return
@@ -192,6 +196,8 @@ func crossSite(r *http.Request) bool {
 }
 
 var scopes = map[string]string{
+	"webhooks/health": "webhooks:read", "webhooks/deliveries": "webhooks:read",
+	"analytics":       "analytics",
 	"firewall/blocks": firewallRead, "firewall/status": firewallRead, "firewall/reputation": firewallRead,
 	"firewall/trusted": firewallRead, "firewall/rules": firewallRead, "firewall/executions": firewallRead,
 	"firewall/audit": firewallRead, "firewall/health": firewallRead, "firewall/activity": firewallRead,
@@ -232,9 +238,11 @@ func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/investigate/app.js":
 		file, typ = "app.js", "application/javascript; charset=utf-8"
+	case "/investigate/world.json":
+		file, typ = "world.json", "application/json"
 	case "/investigate/styles.css":
 		file, typ = "styles.css", "text/css; charset=utf-8"
-	case "/", "/investigate", "/investigate/", "/investigate/live", "/investigate/visitors", "/investigate/services", "/investigate/requests", "/investigate/security", "/investigate/watchlist", "/investigate/firewall", "/investigate/settings":
+	case "/", "/investigate", "/investigate/", "/investigate/live", "/investigate/analytics", "/investigate/visitors", "/investigate/services", "/investigate/requests", "/investigate/security", "/investigate/watchlist", "/investigate/firewall", "/investigate/settings":
 	default:
 		fail(w, 404, "Page not found")
 		return
@@ -317,6 +325,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) health(ctx context.Context) map[string]any {
+	totalWebhooks, _ := s.notify.stats(ctx)
 	m := s.metrics
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
@@ -327,7 +336,7 @@ func (s *Server) health(ctx context.Context) map[string]any {
 		"Indexed": m.Indexed.Load(), "Malformed": m.Malformed.Load(), "Expired": m.Expired.Load(), "ReadBytes": m.Bytes.Load(),
 		"IngestionErrors": m.Errors.Load(), "Files": m.Files.Load(), "LastScan": m.LastScan.Load(), "LastProgress": m.LastProgress.Load(),
 		"LastRequest": last, "StoragePressure": m.Pressure.Load(), "GoHeapBytes": mem.HeapAlloc, "GoSystemBytes": mem.Sys,
-		"Archives": s.archives, "IngestionEnabled": s.ingestionEnabled, "WebhookConfigured": len(s.notify.targets) != 0, "WebhookDestinations": len(s.notify.targets),
+		"Archives": s.archives, "IngestionEnabled": s.ingestionEnabled, "WebhookConfigured": totalWebhooks != 0, "WebhookDestinations": totalWebhooks,
 		"DroppedNotifications": m.DroppedNotifications.Load(), "AuthenticationEnabled": s.authRequired,
 	}
 }
@@ -344,8 +353,15 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		fail(w, 400, e.Error())
 		return
 	}
+	if route != "analytics" && route != "events" && route != "event" {
+		f, e = s.firewallRequestFilter(ctx, f, v)
+		if e != nil {
+			fail(w, 400, e.Error())
+			return
+		}
+	}
 	switch route {
-	case "summary", "visitor", "service", "visitors", "services", "export", "visitor-breakdown", "service-breakdown":
+	case "analytics", "summary", "visitor", "service", "visitors", "services", "export", "visitor-breakdown", "service-breakdown":
 		if !take(s.expensive) {
 			fail(w, 429, "Another investigation is running")
 			return
@@ -353,6 +369,8 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		defer func() { <-s.expensive }()
 	}
 	switch route {
+	case "analytics":
+		s.analytics(w, r, v)
 	case "requests", "recent", "matches", "export":
 		if route == "export" {
 			s.export(w, r, f)
@@ -397,9 +415,10 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 			return
 		}
 		if field == "ip" {
-			key = f.args[0].(string)
+			ip, _ := netip.ParseAddr(key)
+			key = ip.Unmap().String()
 		}
-		result, err := profile(ctx, s.db, field, key)
+		result, err := filteredProfile(ctx, s.db, field, key, f)
 		if err != nil {
 			dbError(w, err)
 			return
@@ -423,7 +442,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 			fail(w, 400, "Invalid breakdown or missing profile key")
 			return
 		}
-		result, err := groupRows(ctx, s.db.reader, group, " WHERE "+field+"=?", "count DESC,key ASC", []any{key}, f.limit+1, f.offset)
+		result, err := groupRows(ctx, s.db.reader, group, f.where, "count DESC,key ASC", f.args, f.limit+1, f.offset)
 		if err != nil {
 			dbError(w, err)
 			return
@@ -434,8 +453,14 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		if route == "services" {
 			field = "service"
 		}
-		where := Filters{}
-		if q := v.Get("search"); q != "" {
+		v.Del("search")
+		where, _ := filters(v)
+		where, e = s.firewallRequestFilter(ctx, where, v)
+		if e != nil {
+			fail(w, 400, e.Error())
+			return
+		}
+		if q := r.URL.Query().Get("search"); q != "" {
 			where = withCondition(where, "instr(lower("+field+"),lower(?))>0", q)
 		}
 		order := "count DESC,key ASC"
@@ -460,6 +485,25 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		}
 		if a := v.Get("severity"); a == "1" || a == "2" || a == "3" {
 			eventFilter = withCondition(eventFilter, "severity=?", a)
+		}
+		eventContext := r.URL.Query()
+		for _, k := range []string{"id", "rule", "ack", "severity", "limit", "offset", "sort"} {
+			eventContext.Del(k)
+		}
+		if len(eventContext) > 0 {
+			contextFilters, err := filters(eventContext)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			contextFilters, err = s.firewallRequestFilter(ctx, contextFilters, eventContext)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			if contextFilters.where != "" && !(len(eventContext) == 1 && (eventContext.Has("ip") || eventContext.Has("service"))) {
+				eventFilter = withCondition(eventFilter, "evidence IN (SELECT id FROM requests"+contextFilters.where+")", contextFilters.args...)
+			}
 		}
 		if a := v.Get("ack"); a == "true" || a == "false" {
 			eventFilter = withCondition(eventFilter, "acknowledged=?", a == "true")
@@ -647,10 +691,6 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 			fail(w, 400, err.Error())
 			return
 		}
-		if cfg.WebhookEnabled && len(s.notify.targets) == 0 {
-			fail(w, 400, "Configure webhook destination at deployment first")
-			return
-		}
 		err = s.db.saveSettings(ctx, cfg)
 	case "watchlist":
 		var watch Watch
@@ -709,7 +749,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 		if !readJSON(w, r, &input) {
 			return
 		}
-		if strings.TrimSpace(input.Label) == "" || len(input.Label) > 100 || len(input.Scopes) == 0 || len(input.Scopes) > 12 {
+		if strings.TrimSpace(input.Label) == "" || len(input.Label) > 100 || len(input.Scopes) == 0 || len(input.Scopes) > 16 {
 			fail(w, 400, "Provide a label and valid credential scopes")
 			return
 		}
@@ -742,7 +782,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 			fail(w, 429, "Wait 15 seconds before sending another test")
 			return
 		}
-		if err = s.notify.test(ctx, Event{First: now, Last: now}); err != nil {
+		if err = s.notify.testAll(ctx, Event{First: now, Last: now}); err != nil {
 			fail(w, 502, err.Error())
 			return
 		}

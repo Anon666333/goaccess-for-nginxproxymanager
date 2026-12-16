@@ -546,8 +546,7 @@ func (f *firewall) maintainScope(ctx context.Context, s firewallScope) {
 }
 
 func (f *firewall) emit(event, actor string, scope firewallScope, target, reason string) {
-	settings := f.db.settingsNow()
-	if f.notify != nil && settings.WebhookEnabled && contains(settings.WebhookEvents, event) {
+	if f.notify != nil {
 		f.notify.enqueueFirewall(firewallDelivery{event, actor, scope, target, reason, time.Now().Unix()})
 	}
 }

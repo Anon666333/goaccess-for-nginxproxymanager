@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chromium, devices } from 'playwright';
+const { chromium, devices } = await import(process.env.E2E_PLAYWRIGHT || 'playwright');
 import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 
@@ -21,10 +21,30 @@ try{
 
   await go('/investigate/');
   await visible(page.getByRole('heading',{name:'Traffic overview'}));
-  await visible(page.getByRole('heading',{name:'GoAccess analytics'}));
+  await visible(page.getByRole('heading',{name:'Requests over time'}));
+  assert.equal(await page.locator('iframe').count(),0);
+  const countryMap=page.getByRole('group',{name:'Traffic by country'});
+  await visible(countryMap);
+  await countryMap.getByRole('link',{name:/United States/}).click();
+  await visible(page.getByRole('heading',{name:'Analytics',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.get('country'),'US');
+  await page.getByRole('table',{name:'Services',exact:true}).getByRole('link',{name:'media.example.test',exact:true}).click();
+  await visible(page.getByRole('heading',{name:'media.example.test',exact:true}));
+  await page.getByRole('heading',{name:'HTTP responses'}).locator('..').getByRole('link',{name:'403',exact:true}).click();
+  await visible(page.getByRole('table',{name:'Individual requests'}));
+  for(const [key,value] of Object.entries({country:'US',service:'media.example.test',status:'403'})){
+    assert.equal(new URL(page.url()).searchParams.get(key),value);
+  }
+  await page.goBack();
+  await visible(page.getByRole('heading',{name:'media.example.test',exact:true}));
+  await page.goForward();
+  await visible(page.getByRole('heading',{name:'Requests',exact:true}));
+  await go('/investigate/');
+  await page.getByRole('list',{name:'Bandwidth over time'}).getByRole('link').first().click();
+  await visible(page.getByRole('heading',{name:'Analytics',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.get('section'),'activity');
+  await go('/investigate/');
   if(process.env.E2E_WITH_REPORT==='1'){
-    const original=page.frameLocator('iframe[title="GoAccess aggregate analytics"]');
-    await visible(original.getByRole('link',{name:'GoAccess',exact:true}).first());
     const socketReady=page.waitForEvent('websocket',{predicate:socket=>socket.url().endsWith('/analytics/'),timeout:10000});
     const frameReady=socketReady.then(socket=>socket.waitForEvent('framereceived',{timeout:10000}));
     await Promise.all([go('/analytics/'),frameReady]);
@@ -88,6 +108,19 @@ try{
   await page.getByLabel('Live feed rows').fill('120');
   await page.getByRole('button',{name:'Save settings'}).click();
   await visible(page.getByText('Settings saved.',{exact:true}));
+  await page.getByText('Add webhook destination',{exact:true}).click();
+  await page.getByLabel('Destination name',{exact:true}).fill('n8n browser fixture');
+  await page.getByLabel('Destination URL',{exact:true}).fill('http://n8n:5678/webhook/goaccess-security');
+  await page.getByLabel('Approved hostname or IP',{exact:true}).fill('n8n');
+  await page.getByLabel('Allow HTTP for this private destination').check();
+  await page.getByRole('button',{name:'Add destination',exact:true}).click();
+  await visible(page.getByText('n8n browser fixture · Awaiting delivery',{exact:true}));
+  const hook=page.getByText('n8n browser fixture · Awaiting delivery',{exact:true});
+  await hook.click();
+  await visible(page.getByText('http://n8n:5678',{exact:true}));
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Delete',exact:true}).click();
+  await hook.waitFor({state:'detached'});
   await page.getByLabel('Appearance').selectOption('Dark');
   assert.equal(await page.locator('html').getAttribute('data-theme'),'Dark');
   await page.screenshot({path:'validation-results/settings-dark.png'});
@@ -136,6 +169,14 @@ try{
 
   const mobile=await browser.newContext({...devices['Pixel 7'],httpCredentials:auth});
   const small=await mobile.newPage();
+  await small.goto(base+'/investigate/');
+  await visible(small.getByRole('group',{name:'Traffic by country'}));
+  assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await small.getByLabel('Color by').selectOption('Visitors');
+  await small.getByRole('button',{name:'Zoom in',exact:true}).click();
+  assert.notEqual(await small.getByRole('group',{name:'Traffic by country'}).getAttribute('viewBox'),'0 0 720 288');
+  await small.getByRole('button',{name:'Reset map',exact:true}).click();
+  await small.screenshot({path:'validation-results/overview-mobile.png'});
   await small.goto(base+'/investigate/requests');
   await visible(small.getByRole('heading',{name:'Requests'}));
   assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);

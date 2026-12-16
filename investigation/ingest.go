@@ -426,14 +426,15 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 		return err
 	}
 	defer tx.Rollback()
-	var pending []Event
+	var queued bool
 	var candidates map[string]bool
 	if i.firewall != nil && i.firewall.observe.Load() {
 		candidates = make(map[string]bool)
 	}
-	if i.notify == nil || len(i.notify.targets) == 0 {
-		cfg.WebhookEnabled = false
-	}
+	_, enabled := i.notify.stats(ctx)
+	cfg.WebhookEnabled = enabled > 0 && i.notify.key != nil
+	cfg.WebhookSeverity = 1
+	cfg.WebhookEvents = []string{"security", "watchlist"}
 	if len(rows) > 0 {
 		w, err := watches(ctx, tx)
 		if err != nil {
@@ -467,8 +468,13 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 				if err != nil {
 					return err
 				}
-				if e != nil && len(pending) < 64 {
-					pending = append(pending, *e)
+				if e != nil {
+					kind, body := securityWebhook(*e, false)
+					count, enqueueErr := i.notify.enqueue(ctx, tx, kind, e.Severity, body, "")
+					if enqueueErr != nil {
+						i.metrics.DroppedNotifications.Add(1)
+					}
+					queued = queued || count > 0
 				}
 			}
 			if len(ind) > 0 {
@@ -511,10 +517,8 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 			i.updates.publish()
 		}
 	}
-	if i.notify != nil {
-		for _, e := range pending {
-			i.notify.enqueue(e)
-		}
+	if queued {
+		i.notify.signal()
 	}
 	return nil
 }

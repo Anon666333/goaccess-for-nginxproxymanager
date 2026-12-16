@@ -70,7 +70,7 @@ func openStore(dir string) (*Store, error) {
 		return nil, err
 	}
 	p := filepath.Join(dir, "requests.sqlite")
-	dsn := "?_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=temp_store(2)&_pragma=cache_size(-3072)"
+	dsn := "?_pragma=busy_timeout(1500)&_pragma=foreign_keys(1)&_pragma=temp_store(1)&_pragma=cache_size(-3072)"
 	// Pass an escaped URI so path punctuation cannot alter SQLite settings.
 	path := filepath.ToSlash(p)
 	if filepath.VolumeName(p) != "" {
@@ -107,10 +107,10 @@ func (s *Store) initialize() error {
 	if err := s.writer.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 3 {
+	if version > 5 {
 		return fmt.Errorf("database schema %d requires a newer release", version)
 	}
-	if version < 3 {
+	if version < 5 {
 		migration := ""
 		if version == 0 {
 			migration = schema
@@ -118,7 +118,13 @@ func (s *Store) initialize() error {
 		if version == 1 {
 			migration = "ALTER TABLE events ADD COLUMN detected INTEGER NOT NULL DEFAULT 0; UPDATE events SET detected=first; PRAGMA user_version=2;"
 		}
-		migration += "\n" + firewallSchema
+		if version < 3 {
+			migration += "\n" + firewallSchema
+		}
+		if version < 4 {
+			migration += "\n" + analyticsSchema
+		}
+		migration += "\n" + webhookSchema
 		tx, err := s.writer.Begin()
 		if err != nil {
 			return err
@@ -220,14 +226,14 @@ func (s *Store) maintain(ctx context.Context, now time.Time) (bool, error) {
 	return pressure, err
 }
 
-const requestColumns = "id,time,ip,service,path,target,method,status,upstream,size,country,city,asn,provider,agent,browser,os,internal,indicators"
+const requestColumns = "id,time,ip,service,path,target,method,status,upstream,size,country,city,asn,provider,agent,browser,os,internal,indicators,known_size"
 
 type scanner interface{ Scan(...any) error }
 
 func scanRequest(row scanner) (Request, error) {
 	var r Request
 	var indicators string
-	err := row.Scan(&r.ID, &r.Time, &r.IP, &r.Service, &r.Path, &r.Target, &r.Method, &r.Status, &r.Upstream, &r.Size, &r.Country, &r.City, &r.ASN, &r.Provider, &r.Agent, &r.Browser, &r.OS, &r.Internal, &indicators)
+	err := row.Scan(&r.ID, &r.Time, &r.IP, &r.Service, &r.Path, &r.Target, &r.Method, &r.Status, &r.Upstream, &r.Size, &r.Country, &r.City, &r.ASN, &r.Provider, &r.Agent, &r.Browser, &r.OS, &r.Internal, &indicators, &r.SizeKnown)
 	if err == nil {
 		err = json.Unmarshal([]byte(indicators), &r.Indicators)
 	}
@@ -240,7 +246,7 @@ func insertRequest(ctx context.Context, stmt *sql.Stmt, r *Request, ip netip.Add
 		return err
 	}
 	address := ip.As16()
-	result, err := stmt.ExecContext(ctx, r.Time, r.IP, address[:], r.Service, r.Path, r.Target, r.Method, r.Status, r.Upstream, r.Size, r.Country, r.City, r.ASN, r.Provider, r.Agent, r.Browser, r.OS, r.Internal, string(js))
+	result, err := stmt.ExecContext(ctx, r.Time, r.IP, address[:], r.Service, r.Path, r.Target, r.Method, r.Status, r.Upstream, r.Size, r.Country, r.City, r.ASN, r.Provider, r.Agent, r.Browser, r.OS, r.Internal, string(js), r.referrer, r.referrerHost, r.campaign, r.campaignSource, r.campaignMedium, r.SizeKnown)
 	if err != nil {
 		return err
 	}
@@ -248,4 +254,4 @@ func insertRequest(ctx context.Context, stmt *sql.Stmt, r *Request, ip netip.Add
 	return err
 }
 
-const insertSQL = "INSERT INTO requests(time,ip,address,service,path,target,method,status,upstream,size,country,city,asn,provider,agent,browser,os,internal,indicators) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+const insertSQL = "INSERT INTO requests(time,ip,address,service,path,target,method,status,upstream,size,country,city,asn,provider,agent,browser,os,internal,indicators,referrer,referrer_host,campaign,campaign_source,campaign_medium,known_size) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"

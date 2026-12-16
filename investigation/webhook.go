@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -26,29 +30,11 @@ type firewallDelivery struct {
 	Timestamp int64         `json:"timestamp"`
 }
 
-func (n *Notifier) enqueueFirewall(event firewallDelivery) {
-	if len(n.targets) == 0 {
-		return
-	}
-	select {
-	case n.firewallQueue <- event:
-	default:
-		n.metrics.DroppedNotifications.Add(1)
-	}
-}
-
-type Notifier struct {
-	targets       []string
-	client        *http.Client
-	queue         chan Event
-	firewallQueue chan firewallDelivery
-	metrics       *Metrics
-}
-
 var deniedNetworks = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fd00:ec2::254/128"), netip.MustParsePrefix("168.63.129.16/32"),
 }
 
 func webhookIP(ip netip.Addr, allow netip.Addr) bool {
@@ -64,79 +50,193 @@ func webhookIP(ip netip.Addr, allow netip.Addr) bool {
 	return !ip.IsPrivate() || ip == allow
 }
 
-func webhookTransport(allow netip.Addr) *http.Transport {
-	return &http.Transport{
-		MaxIdleConns: 2, MaxIdleConnsPerHost: 1, MaxConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 2 * time.Second, ResponseHeaderTimeout: 2 * time.Second,
+type webhookDestination struct {
+	ID                                 string
+	Name                               string
+	Enabled                            bool
+	Events                             []string
+	Severity, Attempts, BackoffSeconds int
+	ApprovedHost, PrivateCIDR          string
+	AllowHTTP                          bool
+	HeadersSet, Signed                 bool
+	Origin                             string
+	LastSuccess, LastFailure           int64
+}
+
+type webhookSecrets struct {
+	URL     string
+	Headers map[string]string
+	Signing string
+}
+
+type webhookInput struct {
+	webhookDestination
+	webhookSecrets
+	ClearHeaders, ClearSigning bool
+}
+
+var prohibitedHeaders = map[string]bool{
+	"Host": true, "Connection": true, "Content-Length": true, "Transfer-Encoding": true, "Upgrade": true, "Cookie": true,
+	"Trailer": true, "Te": true, "Expect": true, "Content-Type": true, "User-Agent": true, "Keep-Alive": true,
+	"X-Goaccess-Event-Id": true, "X-Goaccess-Signature": true,
+}
+
+func validWebhook(in webhookInput, legacy bool) (*url.URL, error) {
+	u, err := url.Parse(in.URL)
+	if err != nil || len(in.URL) > 2048 || u.Hostname() == "" || u.Opaque != "" || u.User != nil || u.Fragment != "" || (!legacy && u.RawQuery != "") {
+		return nil, errors.New("use an HTTP or HTTPS URL without credentials, a query, or a fragment")
+	}
+	host := strings.ToLower(u.Hostname())
+	if contains([]string{"metadata.google.internal", "instance-data", "metadata", "instance-data.ec2.internal"}, host) {
+		return nil, errors.New("prohibited webhook hostname")
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".") || strings.Contains(host, "%") || !hostname.MatchString(host) {
+		if ip, e := netip.ParseAddr(host); e != nil || ip.Zone() != "" {
+			return nil, errors.New("invalid webhook hostname")
+		}
+	}
+	if ip, e := netip.ParseAddr(host); e == nil {
+		if !webhookIP(ip, ip.Unmap()) || (ip.Unmap().IsPrivate() && in.ApprovedHost != host && !legacy) {
+			return nil, errors.New("prohibited webhook address")
+		}
+	}
+	if in.ApprovedHost != "" && in.ApprovedHost != host && !legacy {
+		return nil, errors.New("approved hostname must match the destination exactly")
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && in.AllowHTTP && in.ApprovedHost == host) {
+		return nil, errors.New("HTTP requires an explicitly approved local host")
+	}
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, errors.New("invalid destination port")
+	}
+	if port := u.Port(); port != "" {
+		p, e := strconv.Atoi(port)
+		if e != nil || p < 1 || p > 65535 || (!legacy && p != 80 && p != 443 && p < 1024) {
+			return nil, errors.New("use port 80, 443, or an application port from 1024 to 65535")
+		}
+	}
+	if in.PrivateCIDR != "" {
+		p, e := netip.ParsePrefix(in.PrivateCIDR)
+		minBits := 7
+		if e == nil && p.Addr().Is4() {
+			minBits = 8
+			if netip.MustParsePrefix("172.16.0.0/12").Contains(p.Masked().Addr()) {
+				minBits = 12
+			}
+			if netip.MustParsePrefix("192.168.0.0/16").Contains(p.Masked().Addr()) {
+				minBits = 16
+			}
+		}
+		if e != nil || p.Addr().Is4In6() || !p.Masked().Addr().IsPrivate() || p.Bits() < minBits || in.ApprovedHost == "" {
+			return nil, errors.New("provide an approved hostname and a private network CIDR")
+		}
+	}
+	if len(in.Name) < 1 || len(in.Name) > 100 || in.Attempts < 1 || in.Attempts > 10 || in.BackoffSeconds < 2 || in.BackoffSeconds > 600 ||
+		in.Severity < 1 || in.Severity > 3 || len(in.Events) > len(webhookKinds) || len(in.Headers) > 12 || len(in.Signing) > 256 {
+		return nil, errors.New("invalid webhook name, event filters, credentials, or retry settings")
+	}
+	for _, kind := range in.Events {
+		if !contains(webhookKinds, kind) {
+			return nil, errors.New("unknown webhook event")
+		}
+	}
+	for key, value := range in.Headers {
+		canonical := http.CanonicalHeaderKey(key)
+		if !validWebhookHeader(key) || len(key) > 64 || len(value) > 1024 || canonical == "" || prohibitedHeaders[canonical] ||
+			strings.HasPrefix(canonical, "Proxy-") || strings.HasPrefix(canonical, "X-Investigation-") ||
+			strings.ContainsAny(key, " \r\n\t:") || clean(value, len(value)) != value {
+			return nil, errors.New("invalid or reserved webhook header")
+		}
+	}
+	return u, nil
+}
+
+type webhookResolver func(context.Context, string, string) ([]netip.Addr, error)
+
+func validWebhookHeader(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strings.ContainsRune("!#$%&'*+-.^_|~", c)) {
+			return false
+		}
+	}
+	return true
+}
+
+func webhookAddresses(ctx context.Context, resolve webhookResolver, u *url.URL, d webhookDestination) ([]netip.Addr, error) {
+	host := strings.ToLower(u.Hostname())
+	addresses, err := resolve(ctx, "ip", host)
+	if err != nil || len(addresses) == 0 || len(addresses) > 16 {
+		return nil, errors.New("destination DNS lookup failed")
+	}
+	cidr, _ := netip.ParsePrefix(d.PrivateCIDR)
+	for i, ip := range addresses {
+		ip = ip.Unmap()
+		allow := netip.Addr{}
+		if (d.ApprovedHost == host || d.ApprovedHost == "*legacy*") && (d.PrivateCIDR == "" || cidr.Contains(ip)) {
+			allow = ip
+		}
+		if !webhookIP(ip, allow) || (!ip.IsPrivate() && (u.Scheme == "http" || (d.ApprovedHost != "" && d.ApprovedHost != "*legacy*"))) {
+			return nil, errors.New("destination resolved outside its approved network")
+		}
+		addresses[i] = ip
+	}
+	return addresses, nil
+}
+
+func webhookClient(u *url.URL, d webhookDestination) *http.Client {
+	transport := &http.Transport{
+		DisableKeepAlives: true, TLSHandshakeTimeout: 2 * time.Second, ResponseHeaderTimeout: 3 * time.Second, MaxResponseHeaderBytes: 8192,
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(address)
+			if err != nil || !strings.EqualFold(host, u.Hostname()) {
+				return nil, errors.New("unexpected webhook destination")
+			}
+			ips, err := webhookAddresses(ctx, net.DefaultResolver.LookupNetIP, u, d)
 			if err != nil {
 				return nil, err
 			}
-			ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, errors.New("webhook DNS lookup failed")
-			}
+			dial := net.Dialer{Timeout: 2 * time.Second}
 			for _, ip := range ips {
-				if !webhookIP(ip, allow) {
-					return nil, errors.New("webhook destination address is prohibited")
+				if conn, e := dial.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); e == nil {
+					return conn, nil
 				}
 			}
-			dialer := net.Dialer{Timeout: 2 * time.Second}
-			for _, ip := range ips {
-				c, e := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if e == nil {
-					return c, nil
-				}
-			}
-			return nil, errors.New("webhook connection failed")
+			return nil, errors.New("destination connection failed")
 		},
 	}
+	return &http.Client{Transport: transport, Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func newNotifier(target, additional, private string, m *Metrics) (*Notifier, error) {
-	n := &Notifier{metrics: m, queue: make(chan Event, 32), firewallQueue: make(chan firewallDelivery, 32)}
-	for _, address := range append([]string{target}, strings.Split(additional, ",")...) {
-		address = strings.TrimSpace(address)
-		if address == "" || contains(n.targets, address) {
-			continue
-		}
-		u, err := url.Parse(address)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(address) > 2048 {
-			return nil, errors.New("webhooks require HTTPS destinations without user information or fragments")
-		}
-		n.targets = append(n.targets, address)
-		if len(n.targets) > 4 {
-			return nil, errors.New("configure at most four webhook destinations")
-		}
+func sendWebhook(ctx context.Context, client *http.Client, s webhookSecrets, eventID string, payload []byte) (int, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL, bytes.NewReader(payload))
+	if err != nil {
+		return 0, errors.New("could not create webhook request")
 	}
-	if len(n.targets) == 0 {
-		return n, nil
+	for k, v := range s.Headers {
+		r.Header.Set(k, v)
 	}
-	var err error
-	var allow netip.Addr
-	if private != "" {
-		allow, err = netip.ParseAddr(private)
-		if err != nil || !allow.Unmap().IsPrivate() {
-			return nil, errors.New("webhook private destination must be one private IP address")
-		}
-		allow = allow.Unmap()
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-GoAccess-Event-ID", eventID)
+	if s.Signing != "" {
+		mac := hmac.New(sha256.New, []byte(s.Signing))
+		mac.Write(payload)
+		r.Header.Set("X-GoAccess-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
-	n.client = &http.Client{Timeout: 4 * time.Second, Transport: webhookTransport(allow), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	return n, nil
+	res, err := client.Do(r)
+	if err != nil {
+		return 0, errors.New("destination connection, TLS, or timeout failure")
+	}
+	res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return res.StatusCode, fmt.Errorf("destination returned HTTP %d", res.StatusCode)
+	}
+	return res.StatusCode, nil
 }
 
-func (n *Notifier) enqueue(e Event) {
-	if len(n.targets) == 0 {
-		return
-	}
-	select {
-	case n.queue <- e:
-	default:
-		n.metrics.DroppedNotifications.Add(1)
-	}
-}
-
-func (n *Notifier) send(ctx context.Context, target string, e Event, test bool) error {
+func securityWebhook(e Event, test bool) (string, map[string]any) {
 	kind := "security"
 	if strings.HasPrefix(e.Rule, "watch:") {
 		kind = "watchlist"
@@ -144,79 +244,22 @@ func (n *Notifier) send(ctx context.Context, target string, e Event, test bool) 
 	if test {
 		kind = "test"
 	}
-	// Deliberately omit request targets, headers, agents, and credentials.
-	payload, err := json.Marshal(map[string]any{"version": 1, "type": kind, "id": e.ID, "source_ip": e.IP, "service": e.Service, "rule": e.Rule, "severity": e.Severity, "detected_at": e.DetectedAt, "first_seen": e.First, "last_seen": e.Last, "occurrences": e.Occurrences, "request_id": e.Evidence})
-	if err != nil {
-		return err
-	}
-	return n.sendPayload(ctx, target, payload)
+	return kind, map[string]any{"version": 1, "type": kind, "id": e.ID, "source_ip": e.IP, "service": e.Service, "rule": e.Rule,
+		"severity": e.Severity, "detected_at": e.DetectedAt, "first_seen": e.First, "last_seen": e.Last, "occurrences": e.Occurrences, "request_id": e.Evidence}
 }
 
-func (n *Notifier) sendPayload(ctx context.Context, target string, payload []byte) error {
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+func deliveryJSON(payload any, eventID string) (string, error) {
+	raw, err := json.Marshal(payload)
 	if err != nil {
-		return errors.New("invalid webhook request")
+		return "", err
 	}
-	r.Header.Set("Content-Type", "application/json")
-	res, err := n.client.Do(r)
-	if err != nil {
-		return errors.New("webhook delivery failed")
+	var data map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err = dec.Decode(&data); err != nil {
+		return "", err
 	}
-	defer res.Body.Close()
-	_, _ = io.CopyN(io.Discard, res.Body, 4096)
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return errors.New("webhook rejected delivery")
-	}
-	return nil
-}
-
-func (n *Notifier) test(ctx context.Context, event Event) error {
-	if len(n.targets) == 0 {
-		return errors.New("configure a webhook URL at deployment")
-	}
-	results := make(chan error, len(n.targets))
-	for _, target := range n.targets {
-		go func() { results <- n.send(ctx, target, event, true) }()
-	}
-	var first error
-	for range n.targets {
-		select {
-		case <-ctx.Done():
-			return errors.New("webhook test timed out")
-		case err := <-results:
-			if first == nil {
-				first = err
-			}
-		}
-	}
-	return first
-}
-
-func (n *Notifier) run(ctx context.Context) {
-	pace := time.NewTicker(2 * time.Second)
-	defer pace.Stop()
-	for {
-		var deliver func(string) error
-		select {
-		case <-ctx.Done():
-			return
-		case event := <-n.queue:
-			deliver = func(target string) error { return n.send(ctx, target, event, false) }
-		case event := <-n.firewallQueue:
-			payload, _ := json.Marshal(event)
-			deliver = func(target string) error { return n.sendPayload(ctx, target, payload) }
-		}
-		for _, target := range n.targets {
-			for range 3 {
-				select {
-				case <-ctx.Done():
-					return
-				case <-pace.C:
-				}
-				if deliver(target) == nil {
-					break
-				}
-			}
-		}
-	}
+	data["event_id"] = eventID
+	final, err := json.Marshal(data)
+	return string(final), err
 }

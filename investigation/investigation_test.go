@@ -226,7 +226,7 @@ func TestAtomicCheckpointAndRetention(t *testing.T) {
 		t.Fatal("retention failed")
 	}
 	var version int
-	if err = db.reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+	if err = db.reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 		t.Fatalf("schema %d %v", version, err)
 	}
 	pressure := filepath.Join(logs, "proxy-host-3_access.log")
@@ -254,7 +254,7 @@ func TestSchemaUpgradePreservesEventHistory(t *testing.T) {
 	now := time.Now().UTC()
 	writeFixture(t, filepath.Join(logs, "proxy-host-1_access.log"), fixture(now, "192.0.2.1", "test.example", "/.env", "fixture", 403), false)
 	poll(t, i, now)
-	if _, err := i.db.writer.Exec("ALTER TABLE events DROP COLUMN detected; PRAGMA user_version=1"); err != nil {
+	if _, err := i.db.writer.Exec("ALTER TABLE events DROP COLUMN detected; ALTER TABLE requests DROP COLUMN referrer; ALTER TABLE requests DROP COLUMN referrer_host; ALTER TABLE requests DROP COLUMN campaign; ALTER TABLE requests DROP COLUMN campaign_source; ALTER TABLE requests DROP COLUMN campaign_medium; ALTER TABLE requests DROP COLUMN known_size; PRAGMA user_version=1"); err != nil {
 		t.Fatal(err)
 	}
 	i.db.reader.Close()
@@ -469,21 +469,16 @@ func TestWebhookDeliveryAndAddressPolicy(t *testing.T) {
 		w.WriteHeader(int(code.Load()))
 	}))
 	defer test.Close()
-	n := Notifier{targets: []string{test.URL}, client: test.Client()}
-	if err := n.send(context.Background(), test.URL, Event{Rule: "watch:1", IP: "192.0.2.1"}, false); err != nil || !bytes.Contains(<-received, []byte("watchlist")) {
+	kind, event := securityWebhook(Event{Rule: "watch:1", IP: "192.0.2.1"}, false)
+	payload, err := deliveryJSON(event, "fixture-event")
+	if err != nil || kind != "watchlist" {
+		t.Fatal(kind, err)
+	}
+	if _, err = sendWebhook(context.Background(), test.Client(), webhookSecrets{URL: test.URL}, "fixture-event", []byte(payload)); err != nil || !bytes.Contains(<-received, []byte("watchlist")) {
 		t.Fatalf("delivery: %v", err)
 	}
-	n.targets = append(n.targets, test.URL+"/second")
-	if err := n.test(context.Background(), Event{}); err != nil {
-		t.Fatal(err)
-	}
-	for range n.targets {
-		if !bytes.Contains(<-received, []byte("test")) {
-			t.Fatal("missing test delivery")
-		}
-	}
 	code.Store(503)
-	if err := n.test(context.Background(), Event{}); err == nil {
+	if _, err = sendWebhook(context.Background(), test.Client(), webhookSecrets{URL: test.URL}, "fixture-event", []byte(payload)); err == nil {
 		t.Fatal("failed webhook treated as delivered")
 	}
 }

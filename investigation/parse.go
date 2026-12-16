@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -17,19 +18,24 @@ import (
 const maxLine = 32 << 10
 
 // NPM access.log has separate upstream and final status fields, in that order.
-var npmLine = regexp.MustCompile(`^\[([^\]]{1,48})\] - (?:-|[0-9]{3})(?:\s*[,:]\s*[0-9]{3})* ([0-9]{3}) - ([A-Z0-9!#$%&'*+.^_|~-]{1,24}) https? (\S{1,253}) "([^"]*)" \[Client ([^\]]{1,64})\] \[Length ([0-9]{1,18}|-)\] \[Gzip [^\]]*\] \[Sent-to ([^\]]*)\] "([^"]*)" "[^"]*"$`)
+var npmLine = regexp.MustCompile(`^\[([^\]]{1,48})\] - (?:-|[0-9]{3})(?:\s*[,:]\s*[0-9]{3})* ([0-9]{3}) - ([A-Z0-9!#$%&'*+.^_|~-]{1,24}) https? (\S{1,253}) "([^"]*)" \[Client ([^\]]{1,64})\] \[Length ([0-9]{1,18}|-)\] \[Gzip [^\]]*\] \[Sent-to ([^\]]*)\] "([^"]*)" "([^"]*)"$`)
+var publicPath = regexp.MustCompile(`^/[A-Za-z0-9/_.~-]*$`)
+var utmKeys = []string{"utm_campaign", "utm_source", "utm_medium"}
+var campaignLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
 var hostname = regexp.MustCompile(`^[a-z0-9_][a-z0-9_.:-]*$`)
 
 type Request struct {
-	ID                                          int64
-	Time                                        int64
-	IP, Service, Path, Target, Method, Upstream string
-	Status                                      int
-	Size                                        int64
-	Country, City, Provider, Browser, OS, Agent string
-	ASN                                         uint32
-	Internal                                    bool
-	Indicators                                  []string
+	ID                                                               int64
+	Time                                                             int64
+	IP, Service, Path, Target, Method, Upstream                      string
+	Status                                                           int
+	Size                                                             int64
+	Country, City, Provider, Browser, OS, Agent                      string
+	ASN                                                              uint32
+	Internal                                                         bool
+	Indicators                                                       []string
+	referrer, referrerHost, campaign, campaignSource, campaignMedium string
+	SizeKnown                                                        *bool
 }
 
 func parseLine(line []byte, s Settings) (Request, netip.Addr, error) {
@@ -63,6 +69,8 @@ func parseLine(line []byte, s Settings) (Request, netip.Addr, error) {
 	if r.Status < 100 || r.Status > 599 {
 		return r, ip, bad
 	}
+	sizeKnown := string(m[7]) != "-"
+	r.SizeKnown = &sizeKnown
 	r.Size, _ = strconv.ParseInt(string(m[7]), 10, 64)
 	if r.Size > 1<<40 {
 		return r, ip, bad
@@ -74,7 +82,46 @@ func parseLine(line []byte, s Settings) (Request, netip.Addr, error) {
 		}
 	}
 	r.Browser, r.OS = userAgent(r.Agent)
+	if s.ReferrerAnalytics {
+		origin, host, path := referrerParts(string(m[10]))
+		r.referrer, r.referrerHost = origin, host
+		if origin != "" && path != "" && s.publicReferrers[origin+path] {
+			r.referrer = origin + path
+		}
+	}
+	if strings.Contains(r.Target, "?") {
+		_, query, _ := strings.Cut(r.Target, "?")
+		values, _ := url.ParseQuery(query)
+		r.campaign, r.campaignSource, r.campaignMedium = values.Get("utm_campaign"), values.Get("utm_source"), values.Get("utm_medium")
+	}
 	return r, ip, nil
+}
+
+// Attribute an exact path only if the operator has listed that public URL.
+func referrerParts(raw string) (string, string, string) {
+	if len(raw) > 2048 {
+		return "", "", ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
+		return "", "", ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if len(host) > 253 || !hostname.MatchString(host) {
+		return "", "", ""
+	}
+	authority := host
+	if strings.Contains(host, ":") {
+		authority = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		authority = net.JoinHostPort(host, port)
+	}
+	path := u.EscapedPath()
+	if len(path) > 256 || !publicPath.MatchString(path) {
+		path = ""
+	}
+	return u.Scheme + "://" + authority, host, path
 }
 
 func clean(value string, limit int) string {
@@ -112,7 +159,9 @@ func redactTarget(target string, allowed []string) string {
 	selected := make(url.Values)
 	for _, k := range allowed {
 		if v, ok := values[k]; ok {
-			selected.Set(k, clean(v[0], 64))
+			if !contains(utmKeys, k) || campaignLabel.MatchString(v[0]) {
+				selected.Set(k, clean(v[0], 64))
+			}
 		}
 	}
 	if len(selected) != 0 {

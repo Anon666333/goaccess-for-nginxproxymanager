@@ -33,9 +33,9 @@ func run() error {
 	defer db.writer.Close()
 	defer db.reader.Close()
 	metrics := &Metrics{}
-	notify, err := newNotifier(os.Getenv("INVESTIGATION_WEBHOOK_URL"), os.Getenv("INVESTIGATION_WEBHOOK_URLS"), os.Getenv("INVESTIGATION_WEBHOOK_PRIVATE_IP"), metrics)
+	notify, err := openNotifier(db, metrics, os.Getenv("INVESTIGATION_WEBHOOK_URL"), os.Getenv("INVESTIGATION_WEBHOOK_URLS"), os.Getenv("INVESTIGATION_WEBHOOK_PRIVATE_IP"))
 	if err != nil {
-		return err
+		log.Print("Webhook configuration unavailable: ", err)
 	}
 	s := newServer(db, metrics, notify)
 	s.user, s.password, s.edgeKey = os.Getenv("BASIC_AUTH_USERNAME"), os.Getenv("BASIC_AUTH_PASSWORD"), os.Getenv("INVESTIGATION_EDGE_KEY")
