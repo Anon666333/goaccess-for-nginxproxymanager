@@ -1,6 +1,6 @@
 module github.com/Anon666333/goaccess-for-nginxproxymanager/investigation
 
-go 1.26.4
+go 1.26.12
 
 require (
 	github.com/oschwald/maxminddb-golang/v2 v2.10.0

@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.4-alpine AS investigation
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS investigation
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETVARIANT
