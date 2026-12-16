@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -63,7 +64,7 @@ func setupIngest(t *testing.T) (*Ingestor, string, string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	i := &Ingestor{db: s, root: root, metrics: &Metrics{}, enabled: true, backfill: 2 << 20, wake: make(chan struct{}, 1)}
+	i := &Ingestor{db: s, root: root, metrics: &Metrics{}, enabled: true, backfill: 2 << 20}
 	t.Cleanup(func() {
 		i.root.Close()
 		i.db.reader.Close()
@@ -153,6 +154,23 @@ func TestCheckpointRestartRenameTruncateAndPartial(t *testing.T) {
 	poll(t, i, now)
 	if got := rowsCount(t, i.db, "requests"); got != 8 || i.metrics.Malformed.Load() != 1 {
 		t.Fatalf("oversized count %d / malformed %d", got, i.metrics.Malformed.Load())
+	}
+}
+
+func TestCopyTruncateRetainsUnseenSuffix(t *testing.T) {
+	i, logs, _ := setupIngest(t)
+	now := time.Now().UTC()
+	name := filepath.Join(logs, "proxy-host-2_access.log")
+	old := strings.Repeat(fixture(now, "192.0.2.1", "test.example", "/before", "fixture", 200), 3)
+	suffix := fixture(now, "192.0.2.1", "test.example", "/unseen", "fixture", 200)
+	writeFixture(t, name, old, false)
+	poll(t, i, now)
+	writeFixture(t, name+".1", old+suffix, false)
+	writeFixture(t, name, fixture(now, "192.0.2.1", "test.example", "/after", "fixture", 200), false)
+	poll(t, i, now)
+	poll(t, i, now)
+	if n := rowsCount(t, i.db, "requests"); n != 5 {
+		t.Fatalf("copy-truncate stored %d requests, expected five", n)
 	}
 }
 
@@ -335,6 +353,40 @@ func TestAuthenticationAuthorizationAndExport(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "'=test") || strings.Contains(w.Body.String(), "secret") {
 		t.Fatalf("unsafe export: %d %s", w.Code, w.Body)
 	}
+}
+
+func TestAuthenticatedStreamEmitsCommittedUpdate(t *testing.T) {
+	i, logs, _ := setupIngest(t)
+	server := newServer(i.db, i.metrics, &Notifier{})
+	server.user, server.password, server.authRequired = "operator", "test-password", true
+	i.updates = server.updates
+	httpServer := httptest.NewServer(server)
+	defer httpServer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+apiPath+"stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth(server.user, server.password)
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("stream returned %d", response.StatusCode)
+	}
+	now := time.Now()
+	writeFixture(t, filepath.Join(logs, "proxy-host-1_access.log"), fixture(now, "192.0.2.1", "test.example", "/streamed", "ua", 200), false)
+	poll(t, i, now)
+	reader := bufio.NewScanner(response.Body)
+	for reader.Scan() {
+		if reader.Text() == "event: requests" {
+			return
+		}
+	}
+	t.Fatalf("committed SSE update was not emitted: %v", reader.Err())
 }
 
 func TestWebhookDeliveryAndAddressPolicy(t *testing.T) {

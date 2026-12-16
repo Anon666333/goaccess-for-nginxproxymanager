@@ -178,6 +178,11 @@ func (s *Store) maintain(ctx context.Context, now time.Time) (bool, error) {
 	max := int64(settings.DatabaseMiB) << 20
 	pressure := s.diskBytes() > max*7/8
 	if pressure {
+		// A group may be much larger than the corresponding retained request
+		// set when an old index is pruned. Reclaim both classes under pressure.
+		if _, err = tx.ExecContext(ctx, "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY last,id LIMIT 512)"); err != nil {
+			return pressure, err
+		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM requests WHERE id IN (SELECT id FROM requests ORDER BY time,id LIMIT 2048)")
 	} else {
 		_, err = tx.ExecContext(ctx, "DELETE FROM requests WHERE id IN (SELECT id FROM requests WHERE time<? ORDER BY time,id LIMIT 4096)", cut)
@@ -194,7 +199,11 @@ func (s *Store) maintain(ctx context.Context, now time.Time) (bool, error) {
 	if err = tx.Commit(); err != nil {
 		return pressure, err
 	}
-	if _, err = s.writer.ExecContext(ctx, "PRAGMA incremental_vacuum(128)"); err != nil {
+	vacuumPages := 128
+	if pressure {
+		vacuumPages = 1024
+	}
+	if _, err = s.writer.ExecContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", vacuumPages)); err != nil {
 		return pressure, err
 	}
 	var busy, logPages, done int

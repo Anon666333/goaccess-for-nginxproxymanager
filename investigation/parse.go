@@ -52,19 +52,21 @@ func parseLine(line []byte, s Settings) (Request, netip.Addr, error) {
 	if !hostname.MatchString(host) {
 		return r, ip, bad
 	}
-	target := string(m[5])
-	p, _, _ := strings.Cut(target, "?")
+	r.Target = redactTarget(string(m[5]), s.QueryKeys)
+	p, _, _ := strings.Cut(r.Target, "?")
 	if unescaped, e := url.PathUnescape(p); e == nil {
 		p = unescaped
 	}
 	r.Time, r.IP, r.Service, r.Path = t.Unix(), ip.String(), host, clean(p, 1024)
-	r.Target = redactTarget(target, s.QueryKeys)
-	r.Method, r.Upstream, r.Agent = string(m[3]), clean(string(m[8]), 256), clean(string(m[9]), 768)
+	r.Method, r.Upstream, r.Agent = string(m[3]), redactUpstream(string(m[8])), clean(string(m[9]), 768)
 	r.Status, _ = strconv.Atoi(string(m[2]))
 	if r.Status < 100 || r.Status > 599 {
 		return r, ip, bad
 	}
 	r.Size, _ = strconv.ParseInt(string(m[7]), 10, 64)
+	if r.Size > 1<<40 {
+		return r, ip, bad
+	}
 	for _, prefix := range s.internal {
 		if prefix.Contains(ip) {
 			r.Internal = true
@@ -117,6 +119,18 @@ func redactTarget(target string, allowed []string) string {
 		return p + "?" + clean(selected.Encode(), 768)
 	}
 	return p
+}
+
+func redactUpstream(value string) string {
+	// NPM normally emits an upstream host or address. Retain only its authority.
+	if target, err := url.Parse(value); err == nil && target.Host != "" {
+		value = target.Host
+	}
+	value = clean(value, 256)
+	if strings.ContainsAny(value, "@/\\?# \t") {
+		return ""
+	}
+	return value
 }
 
 func userAgent(agent string) (string, string) {

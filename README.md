@@ -4,6 +4,8 @@
 Due to the other priorities and projects I will be updating this code at least once a month
 ```
 # GoAccess for Nginx Proxy Manager Logs
+
+**Traffic Monitor fork** adds live request monitoring, retained request search and CSV exports, service and visitor profiles, security investigations, watchlists, and an authenticated API. See the [Traffic Monitor guide](docs/traffic-monitor.md) and [Portainer stack](compose.portainer.yml). The upstream aggregate report is available at `/analytics/`. The original upstream usage examples below describe the upstream image.
   
 Still in development... You might need to wait a bit if you have a large amount of logs for it to parse.
 

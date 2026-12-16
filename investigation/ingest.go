@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ type checkpoint struct {
 	ID, Anchor, Prefix, Family string
 	Generation, Position, Seen int64
 	Complete, Discarding       bool
+	prior                      *checkpoint
 }
 
 const cpFields = "id,generation,position,anchor,prefix,family,seen,complete,discarding"
@@ -44,12 +46,13 @@ type Metrics struct {
 }
 
 type Ingestor struct {
-	db                *Store
-	root              *os.Root
-	geo               Geo
-	metrics           *Metrics
-	notify            *Notifier
-	wake              chan struct{}
+	db      *Store
+	root    *os.Root
+	geo     Geo
+	metrics *Metrics
+	notify  *Notifier
+	updates *Broadcast
+
 	allowed           map[string]bool
 	archives, enabled bool
 	backfill          int64
@@ -62,7 +65,6 @@ type archiveSource struct {
 	gzip   *gzip.Reader
 	buf    *bufio.Reader
 	id     string
-	offset int64
 	anchor []byte
 }
 
@@ -227,7 +229,7 @@ func (i *Ingestor) readSource(ctx context.Context, name string, now time.Time, c
 			if e != nil {
 				return false, e
 			}
-			a := &archiveSource{file: f, gzip: gz, buf: bufio.NewReaderSize(gz, maxLine), id: id, offset: 0}
+			a := &archiveSource{file: f, gzip: gz, buf: bufio.NewReaderSize(gz, maxLine), id: id}
 			f = nil
 			i.archive = a
 			prefix, _ := a.buf.Peek(anchorBytes)
@@ -238,21 +240,23 @@ func (i *Ingestor) readSource(ctx context.Context, name string, now time.Time, c
 					i.archive = nil
 					return false, e
 				}
-				a.offset = cp.Position
+
 			} else if cp.Position > 0 {
 				if _, e = io.CopyN(io.Discard, a.buf, cp.Position); e != nil {
 					i.archive.Close()
 					i.archive = nil
 					return false, e
 				}
-				a.offset = cp.Position
+
 			}
 		}
 		input = i.archive.buf
 		recent = i.archive.anchor
 	} else {
 		if !initial && (info.Size() < cp.Position || fingerprint(checkpointAnchor(f, cp.Position)) != cp.Anchor) {
-			cp = checkpoint{ID: id, Family: m[1], Generation: cp.Generation + 1}
+			prior := cp
+			prior.ID = id + ":old:" + strconv.FormatInt(prior.Generation, 10)
+			cp = checkpoint{ID: id, Family: m[1], Generation: cp.Generation + 1, prior: &prior}
 			initial = true
 		}
 		if initial {
@@ -275,6 +279,8 @@ func (i *Ingestor) readSource(ctx context.Context, name string, now time.Time, c
 		}
 		if cp.Position == info.Size() {
 			if initial && cp.Position > 0 {
+				cp.Anchor = fingerprint(checkpointAnchor(f, cp.Position))
+				cp.Seen = now.Unix()
 				return true, i.commit(ctx, cp, nil, cfg, now, 0, 0, 0)
 			}
 			return false, nil
@@ -293,6 +299,13 @@ func (i *Ingestor) readSource(ctx context.Context, name string, now time.Time, c
 	var malformed, expired int64
 	cut := now.AddDate(0, 0, -cfg.RetentionDays).Unix()
 	for range batchSize {
+		if cp.Position-start >= 256<<10 {
+			break
+		}
+		if compressed && cp.Position >= i.backfill {
+			cp.Complete = true
+			break
+		}
 		line, readErr := input.ReadSlice('\n')
 		if errors.Is(readErr, io.EOF) {
 			if compressed {
@@ -335,13 +348,7 @@ func (i *Ingestor) readSource(ctx context.Context, name string, now time.Time, c
 		}
 		i.geo.enrich(&r, ip)
 		batch = append(batch, parsed{r, ip})
-		if cp.Position-start >= 256<<10 {
-			break
-		}
-		if compressed && cp.Position >= i.backfill {
-			cp.Complete = true
-			break
-		}
+
 	}
 	if cp.Position == start && !cp.Complete {
 		return false, nil
@@ -357,7 +364,7 @@ func (i *Ingestor) readSource(ctx context.Context, name string, now time.Time, c
 			i.archive.Close()
 			i.archive = nil
 		} else {
-			i.archive.offset = cp.Position
+
 			i.archive.anchor = recent
 		}
 	}
@@ -469,9 +476,12 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 			}
 		}
 	}
-	_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO checkpoint("+cpFields+") VALUES(?,?,?,?,?,?,?,?,?)",
-		cp.ID, cp.Generation, cp.Position, cp.Anchor, cp.Prefix, cp.Family, cp.Seen, cp.Complete, cp.Discarding)
-	if err != nil {
+	if cp.prior != nil {
+		if err = writeCheckpoint(ctx, tx, *cp.prior); err != nil {
+			return err
+		}
+	}
+	if err = writeCheckpoint(ctx, tx, cp); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -483,9 +493,8 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 	if len(rows) > 0 {
 		i.metrics.Indexed.Add(int64(len(rows)))
 		i.metrics.LastProgress.Store(now.Unix())
-		select {
-		case i.wake <- struct{}{}:
-		default:
+		if i.updates != nil {
+			i.updates.publish()
 		}
 	}
 	if i.notify != nil {
@@ -494,6 +503,12 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 		}
 	}
 	return nil
+}
+
+func writeCheckpoint(ctx context.Context, tx *sql.Tx, cp checkpoint) error {
+	_, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO checkpoint("+cpFields+") VALUES(?,?,?,?,?,?,?,?,?)",
+		cp.ID, cp.Generation, cp.Position, cp.Anchor, cp.Prefix, cp.Family, cp.Seen, cp.Complete, cp.Discarding)
+	return err
 }
 
 func allowedHosts(value string) map[string]bool {

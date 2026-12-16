@@ -11,7 +11,7 @@ RUN export GOARM="${TARGETVARIANT#v}"; \
     CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -ldflags="-s -w" -o /out/investigation .
 FROM alpine:3.23 AS builder
 
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache && apk add --no-cache \
         build-base \
         libmaxminddb-dev \
         ncurses-dev \
@@ -41,7 +41,7 @@ RUN make -j2
 RUN make -j2 install
 
 FROM alpine:3.23
-RUN apk add --no-cache \
+RUN apk upgrade --no-cache && apk add --no-cache \
         bash \
         nginx \
         tini \

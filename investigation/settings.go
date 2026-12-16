@@ -36,6 +36,15 @@ func (s *Settings) validate() error {
 			return errors.New("numeric setting out of range")
 		}
 	}
+	if s.InternalCIDRs == nil {
+		s.InternalCIDRs = []string{}
+	}
+	if s.QueryKeys == nil {
+		s.QueryKeys = []string{}
+	}
+	if s.WebhookEvents == nil {
+		s.WebhookEvents = []string{}
+	}
 	if len(s.InternalCIDRs) > 64 || len(s.QueryKeys) > 24 || len(s.WebhookEvents) > 2 {
 		return errors.New("too many entries")
 	}

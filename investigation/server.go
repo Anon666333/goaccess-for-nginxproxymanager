@@ -14,9 +14,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -27,7 +30,33 @@ var ui embed.FS
 const version = "0.1.0"
 const apiPath = "/api/v1/"
 
+// Broadcast closes the current generation on commit. Slow clients share one
+// invalidation and do not enqueue individual request data.
+type Broadcast struct {
+	mu         sync.Mutex
+	generation chan struct{}
+}
+
+func (b *Broadcast) current() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.generation == nil {
+		b.generation = make(chan struct{})
+	}
+	return b.generation
+}
+
+func (b *Broadcast) publish() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.generation != nil {
+		close(b.generation)
+		b.generation = nil
+	}
+}
+
 type Server struct {
+	updates                         *Broadcast
 	db                              *Store
 	metrics                         *Metrics
 	notify                          *Notifier
@@ -139,7 +168,7 @@ func crossSite(r *http.Request) bool {
 }
 
 var scopes = map[string]string{
-	"requests": "requests", "recent": "requests", "export": "export", "stream": "live", "visitors": "visitors", "visitor": "visitors",
+	"requests": "requests", "recent": "requests", "export": "export", "stream": "live", "visitors": "visitors", "visitor": "visitors", "visitor-breakdown": "visitors", "service-breakdown": "services",
 	"services": "services", "service": "services", "events": "security", "event": "security", "matches": "watchlist", "health": "health", "summary": "summary",
 }
 
@@ -220,11 +249,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		_, err := io.WriteString(w, text)
 		return err == nil && controller.Flush() == nil
 	}
+	changes := s.updates.current()
 	if !send("retry: 2000\n: connected\n\n") {
 		return
 	}
-	last := s.metrics.Indexed.Load()
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	timer := time.NewTimer(90 * time.Second)
 	defer timer.Stop()
@@ -234,14 +263,17 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-timer.C:
 			return
-		case now := <-ticker.C:
-			count := s.metrics.Indexed.Load()
-			if count != last {
-				if !send("event: requests\ndata: changed\n\n") {
-					return
-				}
-				last = count
-			} else if now.Unix()%15 == 0 && !send(": keepalive\n\n") {
+		case <-changes:
+			changes = s.updates.current()
+			if !send("event: requests\ndata: changed\n\n") {
+				return
+			}
+		case <-ticker.C:
+			if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok &&
+				!s.allowToken(r.Context(), token, "stream") {
+				return
+			}
+			if !send(": keepalive\n\n") {
 				return
 			}
 		}
@@ -266,14 +298,18 @@ func (s *Server) health(ctx context.Context) map[string]any {
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, operator bool) {
 	ctx := r.Context()
-	v := r.URL.Query()
+	v, e := url.ParseQuery(r.URL.RawQuery)
+	if e != nil {
+		fail(w, 400, "Invalid query encoding")
+		return
+	}
 	f, e := filters(v)
 	if e != nil {
 		fail(w, 400, e.Error())
 		return
 	}
 	switch route {
-	case "summary", "visitor", "service", "visitors", "services", "export":
+	case "summary", "visitor", "service", "visitors", "services", "export", "visitor-breakdown", "service-breakdown":
 		if !take(s.expensive) {
 			fail(w, 429, "Another investigation is running")
 			return
@@ -333,6 +369,30 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 			return
 		}
 		respond(w, 200, result)
+	case "visitor-breakdown", "service-breakdown":
+		field, key := "ip", v.Get("ip")
+		if route == "service-breakdown" {
+			field, key = "service", v.Get("service")
+		}
+		if field == "ip" && key != "" {
+			ip, err := netip.ParseAddr(key)
+			if err != nil || ip.Zone() != "" {
+				fail(w, 400, "Invalid source IP")
+				return
+			}
+			key = ip.Unmap().String()
+		}
+		group, ok := breakdownColumn(field, v.Get("group"))
+		if !ok || key == "" {
+			fail(w, 400, "Invalid breakdown or missing profile key")
+			return
+		}
+		result, err := groupRows(ctx, s.db.reader, group, " WHERE "+field+"=?", "count DESC,key ASC", []any{key}, f.limit+1, f.offset)
+		if err != nil {
+			dbError(w, err)
+			return
+		}
+		respond(w, 200, page(result, f.limit))
 	case "visitors", "services":
 		field := "ip"
 		if route == "services" {
@@ -662,7 +722,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 }
 
 func newServer(db *Store, m *Metrics, n *Notifier) *Server {
-	return &Server{db: db, metrics: m, notify: n, connections: make(chan struct{}, 24), streams: make(chan struct{}, 8), expensive: make(chan struct{}, 2)}
+	return &Server{updates: &Broadcast{}, db: db, metrics: m, notify: n, connections: make(chan struct{}, 24), streams: make(chan struct{}, 8), expensive: make(chan struct{}, 2)}
 }
 
 func invalidAuthConfiguration(s *Server) error {

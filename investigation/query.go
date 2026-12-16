@@ -176,6 +176,19 @@ type Group struct {
 	Count int64
 }
 
+func breakdownColumn(field, kind string) (string, bool) {
+	for _, entry := range [][3]string{
+		{"ip", "services", "service"}, {"ip", "endpoints", "path"}, {"ip", "browsers", "browser"},
+		{"ip", "systems", "os"}, {"ip", "agents", "agent"},
+		{"service", "visitors", "ip"}, {"service", "endpoints", "path"},
+	} {
+		if field == entry[0] && kind == entry[1] {
+			return entry[2], true
+		}
+	}
+	return "", false
+}
+
 func groupRows(ctx context.Context, db queryer, expression, where, order string, args []any, limit, offset int) ([]Group, error) {
 	rows, err := db.QueryContext(ctx, "SELECT CAST("+expression+" AS TEXT) AS key,count(*) AS count FROM requests"+where+" GROUP BY 1 ORDER BY "+order+" LIMIT ? OFFSET ?", append(append([]any{}, args...), limit, offset)...)
 	if err != nil {

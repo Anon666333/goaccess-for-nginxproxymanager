@@ -86,10 +86,14 @@ function field(key,label,value='',type='text',choices){
 }
 function local(value){if(!value)return '';const d=new Date(value);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
 function filters(fields,extra={}){
-  const f=node('form',{},div('fields',fields.map(([key,label,choices])=>{
+  const inputs=fields.map(([key,label,choices])=>{
     const isDate=key==='from'||key==='to';
     return field(key,label,isDate?local(state[key]):state[key],isDate?'datetime-local':'text',choices);
-  })),div('controls',submit('Apply filters'),go('Clear',view,{})));
+  });
+  const controls=view==='live'&&inputs.length>6
+    ? [div('fields',inputs.slice(0,6)),node('details',{},node('summary',{},'More filters'),div('fields',inputs.slice(6)))]
+    : div('fields',inputs);
+  const f=node('form',{},controls,div('controls filter-actions',submit('Apply filters'),go('Clear',view,{})));
   f.onsubmit=(event)=>{
     event.preventDefault();
     const next={...extra};
@@ -161,10 +165,18 @@ async function directory(kind){
       table(views[kind],[isIP?'Visitor':'Domain','Requests','History'],results.items.map(g=>[isIP?visitor(g.Key):service(g.Key),count(g.Count),go('Requests','requests',{[key]:g.Key})])),page(results.more));
     return;
   }
-  const [p,recent]=await Promise.all([data(isIP?'visitor':'service',{[key]:value}),data('requests',{[key]:value,limit:12})]);
   const charts={statuses:['HTTP responses',k=>req(k,{status:k})],timeline:['Requests by hour',k=>hour(k,{[key]:value})],services:['Services',service],
     visitors:['Visitors',visitor],endpoints:['Endpoints',k=>req(k,{endpoint:k})],browsers:['Browsers',k=>req(k,{browser:k})],
     systems:['Operating systems',k=>req(k,{os:k})],agents:['User agents',k=>req(k,{agent:k})]};
+  const groups=isIP?['services','endpoints','browsers','systems','agents']:['visitors','endpoints'];
+  if(groups.includes(state.group)){
+    const result=await data(isIP?'visitor-breakdown':'service-breakdown',{[key]:value,group:state.group,offset:state.offset});
+    const [label,display]=charts[state.group];
+    main.replaceChildren(link('‹ '+value,url(kind,{[key]:value})),heading(label,'Retained activity for '+value+'.'),
+      table(label,[label,'Requests'],result.items.map(g=>[display(g.Key),count(g.Count)])),page(result.more));
+    return;
+  }
+  const [p,recent]=await Promise.all([data(isIP?'visitor':'service',{[key]:value}),data('requests',{[key]:value,limit:12})]);
   main.replaceChildren(link('‹ '+views[kind],url(kind)),
     heading(p.Key,isIP?'NAT, proxies, and VPNs can share an address.':'Traffic observed for this virtual host.',
       go('All requests','requests',{[key]:value},'button primary'),go('Watchlist matches','watchlist',{[key]:value,matches:true})),
@@ -174,7 +186,11 @@ async function directory(kind){
       'Traffic':[req(count(p.Internal)+' internal',{internal:true}),' / ',req(count(p.Requests-p.Internal)+' external',{internal:false})],
       ...(isIP?{'Approximate geography':p.Location?.Country?req([p.Location.City,p.Location.Country].filter(Boolean).join(', '),{country:p.Location.Country}):'Unknown',
         'Network':p.Location?.ASN?req('AS'+p.Location.ASN+' '+p.Location.Provider,{asn:p.Location.ASN}):'Unknown'}:{'Recent visitors':'Estimate based on observed requests in the active window.'})})),
-    div('columns',Object.entries(p.Groups).map(([k,items])=>chart(charts[k][0],k==='timeline'?[...items].reverse():items,charts[k][1]))),
+    div('columns',Object.entries(p.Groups).map(([k,items])=>{
+      const graph=chart(charts[k][0],k==='timeline'?[...items].reverse():items,charts[k][1]);
+      if(groups.includes(k)&&items.length)graph.append(link('View all '+charts[k][0].toLowerCase(),url(kind,{[key]:value,group:k})));
+      return graph;
+    })),
     panel('Security indicators',events(p.Events),go('Open Security','security',{[key]:value})),
     panel('Recent requests',requestTable(recent.items),req('Client errors',{category:4}),' · ',req('Server errors',{category:5})));
 }

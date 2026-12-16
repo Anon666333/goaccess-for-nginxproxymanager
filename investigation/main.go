@@ -72,7 +72,7 @@ func run() error {
 			defer geo.asn.Close()
 		}
 	}
-	ingestor := &Ingestor{db: db, root: root, geo: geo, metrics: metrics, notify: notify, wake: make(chan struct{}, 1),
+	ingestor := &Ingestor{db: db, root: root, geo: geo, metrics: metrics, notify: notify, updates: s.updates,
 		allowed: allowedHosts(os.Getenv("INCLUDE_PROXY_HOSTS")), archives: s.archives, enabled: s.ingestionEnabled,
 		backfill: int64(envNumber("INVESTIGATION_BACKFILL_MIB", 32, 1, 256)) << 20}
 	addr := "127.0.0.1:" + strconv.Itoa(envNumber("INVESTIGATION_PORT", 7881, 1024, 65535))

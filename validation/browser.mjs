@@ -22,6 +22,16 @@ try{
   await go('/investigate/');
   await visible(page.getByRole('heading',{name:'Traffic overview'}));
   await visible(page.getByRole('heading',{name:'GoAccess analytics'}));
+  if(process.env.E2E_WITH_REPORT==='1'){
+    const original=page.frameLocator('iframe[title="GoAccess aggregate analytics"]');
+    await visible(original.getByRole('link',{name:'GoAccess',exact:true}).first());
+    const socketReady=page.waitForEvent('websocket',{predicate:socket=>socket.url().endsWith('/analytics/'),timeout:10000});
+    const frameReady=socketReady.then(socket=>socket.waitForEvent('framereceived',{timeout:10000}));
+    await Promise.all([go('/analytics/'),frameReady]);
+    await page.screenshot({path:'validation-results/goaccess-report.png'});
+    await go('/investigate/');
+    await visible(page.getByRole('heading',{name:'Traffic overview'}));
+  }
   await page.screenshot({path:'validation-results/overview.png'});
   await go('/investigate/live');
   await visible(page.getByText('Live',{exact:true}));
@@ -37,6 +47,9 @@ try{
 
   await feed.getByRole('link',{name:'203.0.113.7',exact:true}).first().click();
   await visible(page.getByRole('heading',{name:'203.0.113.7'}));
+  await page.getByRole('link',{name:'View all endpoints',exact:true}).click();
+  await visible(page.getByRole('heading',{name:'Endpoints',exact:true}));
+  await page.getByRole('link',{name:'‹ 203.0.113.7',exact:true}).click();
   await page.getByRole('link',{name:'media.example.test',exact:true}).first().click();
   await visible(page.getByRole('heading',{name:'media.example.test'}));
   await page.getByRole('link',{name:'All requests'}).click();
@@ -55,6 +68,7 @@ try{
   await visible(page.getByRole('heading',{name:'Supporting request'}));
   await page.getByRole('button',{name:'Acknowledge'}).click();
   await visible(page.getByRole('button',{name:'Reopen'}));
+  await page.screenshot({path:'validation-results/security.png'});
   await go('/investigate/watchlist');
   await page.getByLabel('Address or pattern').fill('203.0.113.7');
   await page.getByLabel('Label',{exact:true}).fill('Browser fixture');
@@ -76,6 +90,7 @@ try{
   await visible(page.getByText('Settings saved.',{exact:true}));
   await page.getByLabel('Appearance').selectOption('Dark');
   assert.equal(await page.locator('html').getAttribute('data-theme'),'Dark');
+  await page.screenshot({path:'validation-results/settings-dark.png'});
 
   const mobile=await browser.newContext({...devices['Pixel 7'],httpCredentials:auth});
   const small=await mobile.newPage();

@@ -13,6 +13,10 @@ section,.card{border:1px solid var(--line);border-radius:8px;background:var(--su
 .card strong{display:block;font-size:25px;font-variant-numeric:tabular-nums}.card span,label{color:var(--muted);font-size:13px}
 .controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fields{margin:10px 0}label{display:grid;gap:3px;min-width:0}label:has([type=checkbox]){display:flex;align-items:center}
 input,select,button,.button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:7px 10px;min-height:37px;color:var(--text);background:var(--surface);max-width:100%}
+label input, label select { width:100%; min-width:0 }
+label input[type=checkbox] { width:auto; min-height:0 }
+.filter-actions { margin-top:8px }
+.bad a { color:var(--alert) }
 button,.button,summary,select{cursor:pointer}.button{display:inline-block;text-decoration:none}.primary{background:var(--accent);color:var(--bg);font-weight:650}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .scroll{max-width:100%;overflow:auto;border:1px solid var(--line);border-radius:7px;background:var(--surface);margin:8px 0}table{width:100%;border-collapse:collapse;min-width:520px;text-align:left;font-size:13px}th,td{padding:8px 10px;vertical-align:top;border-bottom:1px solid var(--line)}th{background:var(--shade);white-space:nowrap}td{max-width:32ch;overflow-wrap:anywhere}td:first-child{white-space:nowrap}

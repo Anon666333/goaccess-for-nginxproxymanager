@@ -38,7 +38,7 @@ for path in / /investigate/live /investigate/app.js /api/v1/requests /api/v1/str
   [[ $(curl -s -o /dev/null -w '%{http_code}' "$base$path") == 401 ]]
 done
 docker inspect "$name" --format '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}}'
-E2E_URL="$base" E2E_LOGS="$work" node validation/browser.mjs
+E2E_URL="$base" E2E_LOGS="$work" E2E_WITH_REPORT=1 node validation/browser.mjs
 docker restart -t 15 "$name" >/dev/null
 waitfor /api/v1/health '"Indexed":0'
 node validation/fixtures.mjs "$work" 1 tail
