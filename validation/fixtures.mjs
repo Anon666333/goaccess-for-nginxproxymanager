@@ -16,7 +16,7 @@ for(let i=0;i<total;i++){
   const uri=tail?'/stream-check?token=discard-me':i%9===0?'/.env':i%7===0?'/missing':'/page/'+i%20;
   const status=tail?200:i%9===0?403:i%7===0?404:200;
   const agent=i%2?'Mozilla/5.0 (Windows NT 10.0) Firefox/142.0':'Mozilla/5.0 (Linux) Chrome/140.0';
-  const line='['+timestamp(new Date())+'] - '+status+' '+status+' - GET https '+host+' "'+uri+'" [Client '+ip+'] [Length '+(200+i%4000)+'] [Gzip -] [Sent-to 172.22.0.12] "'+agent+'" "-"\n';
+  const line='['+timestamp(new Date())+'] - '+status+' '+status+' - GET https '+host+' "'+uri+'" [Client '+ip+'] [Length '+(200+i%4000)+'] [Gzip -] [Sent-to 192.0.2.12] "'+agent+'" "-"\n';
   chunks.set(idx,(chunks.get(idx)||'')+line);
   if((i+1)%1024===0) {for(const [key,body] of chunks)appendFileSync(join(directory,'proxy-host-'+key+'_access.log'),body,{mode:0o644});chunks=new Map();}
 }

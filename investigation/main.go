@@ -72,7 +72,8 @@ func run() error {
 			defer geo.asn.Close()
 		}
 	}
-	ingestor := &Ingestor{db: db, root: root, geo: geo, metrics: metrics, notify: notify, updates: s.updates,
+	s.firewall.geo = geo
+	ingestor := &Ingestor{firewall: s.firewall, db: db, root: root, geo: geo, metrics: metrics, notify: notify, updates: s.updates,
 		allowed: allowedHosts(os.Getenv("INCLUDE_PROXY_HOSTS")), archives: s.archives, enabled: s.ingestionEnabled,
 		backfill: int64(envNumber("INVESTIGATION_BACKFILL_MIB", 32, 1, 256)) << 20}
 	addr := "127.0.0.1:" + strconv.Itoa(envNumber("INVESTIGATION_PORT", 7881, 1024, 65535))
@@ -82,6 +83,9 @@ func run() error {
 	var bg sync.WaitGroup
 	bg.Go(func() { ingestor.run(ctx) })
 	bg.Go(func() { notify.run(ctx) })
+	if s.authRequired {
+		bg.Go(func() { s.firewall.run(ctx) })
+	}
 	go func() { serveErr <- server.ListenAndServe() }()
 	log.Print("Investigation HTTP service listening on ", addr)
 	select {

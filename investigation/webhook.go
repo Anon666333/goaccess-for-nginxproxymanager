@@ -14,11 +14,35 @@ import (
 	"time"
 )
 
+var webhookKinds = []string{"security", "watchlist", "firewall.blocked", "firewall.unblocked", "firewall.expired",
+	"firewall.automation_triggered", "firewall.dry_run", "firewall.sync_failed", "firewall.reputation_threshold"}
+
+type firewallDelivery struct {
+	Type      string        `json:"type"`
+	Actor     string        `json:"actor"`
+	Scope     firewallScope `json:"scope"`
+	Target    string        `json:"target"`
+	Reason    string        `json:"reason"`
+	Timestamp int64         `json:"timestamp"`
+}
+
+func (n *Notifier) enqueueFirewall(event firewallDelivery) {
+	if len(n.targets) == 0 {
+		return
+	}
+	select {
+	case n.firewallQueue <- event:
+	default:
+		n.metrics.DroppedNotifications.Add(1)
+	}
+}
+
 type Notifier struct {
-	targets []string
-	client  *http.Client
-	queue   chan Event
-	metrics *Metrics
+	targets       []string
+	client        *http.Client
+	queue         chan Event
+	firewallQueue chan firewallDelivery
+	metrics       *Metrics
 }
 
 var deniedNetworks = []netip.Prefix{
@@ -70,7 +94,7 @@ func webhookTransport(allow netip.Addr) *http.Transport {
 }
 
 func newNotifier(target, additional, private string, m *Metrics) (*Notifier, error) {
-	n := &Notifier{metrics: m, queue: make(chan Event, 32)}
+	n := &Notifier{metrics: m, queue: make(chan Event, 32), firewallQueue: make(chan firewallDelivery, 32)}
 	for _, address := range append([]string{target}, strings.Split(additional, ",")...) {
 		address = strings.TrimSpace(address)
 		if address == "" || contains(n.targets, address) {
@@ -125,6 +149,10 @@ func (n *Notifier) send(ctx context.Context, target string, e Event, test bool) 
 	if err != nil {
 		return err
 	}
+	return n.sendPayload(ctx, target, payload)
+}
+
+func (n *Notifier) sendPayload(ctx context.Context, target string, payload []byte) error {
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
 		return errors.New("invalid webhook request")
@@ -168,20 +196,25 @@ func (n *Notifier) run(ctx context.Context) {
 	pace := time.NewTicker(2 * time.Second)
 	defer pace.Stop()
 	for {
+		var deliver func(string) error
 		select {
 		case <-ctx.Done():
 			return
 		case event := <-n.queue:
-			for _, target := range n.targets {
-				for range 3 {
-					select {
-					case <-ctx.Done():
-						return
-					case <-pace.C:
-					}
-					if n.send(ctx, target, event, false) == nil {
-						break
-					}
+			deliver = func(target string) error { return n.send(ctx, target, event, false) }
+		case event := <-n.firewallQueue:
+			payload, _ := json.Marshal(event)
+			deliver = func(target string) error { return n.sendPayload(ctx, target, payload) }
+		}
+		for _, target := range n.targets {
+			for range 3 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-pace.C:
+				}
+				if deliver(target) == nil {
+					break
 				}
 			}
 		}

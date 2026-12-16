@@ -1,0 +1,62 @@
+# Cloudflare Firewall
+
+Traffic Monitor uses Cloudflare IP Access Rules at the account and zone levels. An account rule applies across its zones. A zone rule applies to one zone. Cloudflare supports individual IPv4 and IPv6 addresses, IPv4 /16 and /24, and IPv6 /32, /48 and /64 with this API. Select the narrowest scope and address range that meets your needs. [Cloudflare IP Access Rules API](https://developers.cloudflare.com/api/firewall/access-rules/)
+
+Firewall shows applicable IP and CIDR blocks exposed by the selected endpoints, including externally created IP Access Rules. It supports up to 12 managed scopes and bounds each synchronization to 100 pages. A scope exceeding the synchronization budget is reported as unverified. It displays last verified time and identifies unverified results after failures. Custom WAF rules, IP lists, country/ASN rules, challenges, and rate-limit policies are outside the IP block inventory. Manage external rules in Cloudflare. GeoIP country, ASN, and provider use the existing MaxMind databases for single IPs. Ranges can span multiple networks and are displayed without a single location.
+
+## Portainer and credentials
+
+1. Back up the Traffic Monitor data volume and record the running image digest. Use a verified 0.2.0 image by setting `GOACCESS_IMAGE` in Portainer. The Compose default still points to the published 0.1.0 image. For a checkout-based validation image, build it with `docker build -t traffic-monitor:0.2.0 .` and select that tag on the Portainer host.
+2. Enable dashboard authentication. Generate 32 random bytes as hex, for example with `openssl rand -hex 32`, and set `INVESTIGATION_FIREWALL_KEY` as a private stack variable. Preserve that key separately from the named volume during backup and restore. The database encrypts the provider credentials with AES-256-GCM. The encrypted credentials require the deployment key to decrypt after restart.
+3. Set `INVESTIGATION_FIREWALL_ADMIN_IPS` to administrator IPs and CIDRs separated by commas. The configured internal network ranges and the trusted IP allowlist also protect matching targets. Confirm that Nginx Proxy Manager records the end visitor’s IP from trusted Cloudflare proxies before enabling automation.
+4. Create a custom Cloudflare API token with resources restricted to the intended accounts and zones. Add **Account Settings Read** for account discovery and **Zone Read** for zone discovery. Grant **Account Firewall Access Rules Read** for inventory access, or **Account Firewall Access Rules Edit** (Write in the API reference) for creating and removing IP Access Rules. For upstream security events, add zone **Analytics Read** for the intended zones. The integration uses bearer tokens. [Cloudflare token creation](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) · [Permission names](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
+5. In **Settings → Cloudflare Firewall**, enter the token, choose **Discover accounts and zones**, select the managed resources, and save. Saving verifies that the token can list IP Access Rules in each newly selected scope. Cloudflare verifies write permission when a write is requested. Use **Firewall → Synchronize** and check scope health. Refresh the page to load the worker's results.
+
+With the integration disabled, the existing NPM index and aggregate GoAccess report operate normally. The existing non-root image, 0.5 CPU and 512 MiB limits, read-only log mount and SQLite data volume cover the integration. Remove managed blocks before deselecting a scope, and keep a token with the necessary access available to reconcile temporary rules.
+
+## Blocks and automation
+
+A temporary rule lives in Cloudflare until GoAccess can remove it. Expirations survive restarts through SQLite. Downtime, expired credentials, an unavailable Cloudflare API, and large expiration backlogs can delay removal. After recovery the worker verifies each rule's ID, target, mode and ownership marker before deleting it. If someone changes a rule in Cloudflare so it no longer matches the recorded ownership, manage the changed rule in Cloudflare. Bulk UI operations show the outcome per target. Automated cleanup queues a durable job and retries on later worker cycles.
+
+Automation is disabled by default. First create a rule in **Firewall → Automation** with dry run checked. Choose a scope, block duration (60 seconds through 365 days), window (60 through 3,600 seconds), cooldown, and hourly and daily limits. Enable the rule, then enable automation evaluation in Settings. The rule mode uses all or any conditions. Numeric conditions are minimums. Request rate is measured as requests per minute across the chosen window. Severity uses 1 for low, 2 for medium and 3 for high. Occurrences count signaled requests in the window. Failed authentication counts failed POSTs to recognized auth paths. Detection names match the indicator shown in Security. Country uses the recorded country value, ASN uses digits, provider is case-insensitive, and agent matching uses Go regular expressions. The window is bounded to the latest 2,000 observations from the address. Rules require two signaled requests and at least medium detected severity even when a reputation condition or an OR condition matches.
+
+Use **Execution history** to review dry-run matches and rule reasons. **Disable automation** stops evaluation and future automated writes once the current operation releases the firewall worker. **Remove automated blocks** queues removal of GoAccess-owned automated rules after confirmation. Review the audit and synchronization status for progress. A trusted entry protects future operations. To remove an existing block, use its explicit unblock action or the Cloudflare console.
+
+## AbuseIPDB and upstream activity
+
+Create an API key in your [AbuseIPDB account](https://www.abuseipdb.com/account/api) and enter it in Settings. Set the cache age and daily lookup budget within your plan's quota. Manual lookups reuse unexpired cache entries. Automatic lookups for suspicious public IPs are opt-in and disclose the address to AbuseIPDB. The lookup sends the IP and a 90-day report window. API quota pauses follow AbuseIPDB rate-limit headers. Reputation output includes confidence, report count, last report and lookup time. Reputation can supplement local evidence when evaluating a rule. [AbuseIPDB API](https://docs.abuseipdb.com/)
+
+Enable **Cloudflare Security Events** to query a managed zone's latest hour of blocked and challenged traffic. Cloudflare may sample events and limit available datasets or queries by plan. Grouped counts require a plan with the aggregated dataset. Recent events can still be available without grouped counts. The page keeps Security Events and action count estimates separate from Nginx observations and Cloudflare block configuration. If the API denies the query, check zone Analytics Read and plan support. [Cloudflare Security Events](https://developers.cloudflare.com/waf/analytics/security-events/) · [Firewall Events GraphQL example](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-firewall-events/)
+
+## REST API
+
+All paths below live under `/api/v1/firewall`. Grant the integration credential `firewall:read` for GET requests or `firewall:write` for the listed mutations. Existing read scopes retain their previous behavior. The operator uses the existing login, same-origin checks and `X-Investigation-Action: 1` for browser changes. Send mutation JSON with `Content-Type: application/json`.
+
+| Method and path | Scope | Input and result |
+| --- | --- | --- |
+| GET `/blocks` | firewall:read | `search`, `scope`, `origin`, `sort=target`, `offset`. Returns confirmed `Items`, unverified `LastKnown`, and per-scope health. |
+| GET `/status` | firewall:read | `ip`. Checks individual addresses and containing ranges across the managed scopes. `State` is `blocked`, `no_matching_block`, `unknown`, or `unconfigured`. |
+| POST `/blocks` | firewall:write | `Kind` (`accounts` or `zones`), `Scope`, `Target`, `Reason`, `Duration` in seconds (zero for permanent). |
+| DELETE `/blocks` | firewall:write | JSON with `Kind`, `Scope`, and the Cloudflare block `ID` from inventory. |
+| GET / POST `/reputation` | firewall:read / firewall:write | GET `ip` returns the cache. POST `{"Target":"8.8.8.8"}` requests a lookup when needed. |
+| GET / POST / DELETE `/trusted` | firewall:read / firewall:write | POST accepts `Target` and `Reason`. DELETE accepts `Target`. |
+| GET `/rules`, `/executions` | firewall:read | Automation rules and execution history. Use `offset` for history. |
+| GET `/audit` | firewall:read | Audit entries, paginated in increments of 100 with `offset`. |
+| GET `/health` | firewall:read | Configured scopes, last verified time, errors, automation and cleanup status. |
+| GET `/activity` | firewall:read | `scope` is a managed zone ID. Requires upstream activity to be enabled. |
+
+Settings, rule editing, manual synchronization, emergency disable and cleanup are operator actions. A busy worker or an upstream rate limit can return HTTP 429. Recheck health and audit history after an ambiguous mutation response before issuing another request. Firewall read results reflect the last complete successful synchronization in each healthy scope. External changes between synchronizations can affect actual enforcement.
+
+## Webhooks
+
+In **Settings → Network and notifications**, enable notifications and include the desired names in **Webhook types**. Configure the HTTPS destination in Portainer. Existing security, watchlist and test events keep their payloads.
+
+- `firewall.blocked`
+- `firewall.unblocked`
+- `firewall.expired`
+- `firewall.automation_triggered`
+- `firewall.dry_run`
+- `firewall.sync_failed`
+- `firewall.reputation_threshold`
+
+Firewall events include `type`, `actor`, `scope`, `target`, `reason`, and a Unix `timestamp`. The last event signals a score crossing 80. Automation trigger and dry-run delivery also require the rule’s notification option. Use `body.type` to route events in n8n or Theta, then use a scoped API credential for follow-up reads and explicitly authorized changes. The audit log persists results independently of the bounded in-memory delivery queue.

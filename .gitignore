@@ -3,8 +3,11 @@ x/
 goan-dev/
 
 .env
-.env.local
+.env.*
+!.env.example
 investigation/data/
+*.sqlite
+*.sqlite-*
 *.exe
 node_modules/
 test-results/

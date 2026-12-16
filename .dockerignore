@@ -2,9 +2,11 @@
 .github
 **/node_modules
 **/.env
-**/.env.local
+**/.env.*
 **/data
 **/*.sqlite
+**/*.sqlite-*
 **/*.exe
 **/test-results
+**/validation-results
 **/playwright-report

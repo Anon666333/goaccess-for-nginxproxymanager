@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 
 const base=process.env.E2E_URL;
 await mkdir('validation-results',{recursive:true});
-const browser=await chromium.launch({headless:true});
+const browser=await chromium.launch({headless:true,executablePath:process.env.E2E_BROWSER});
 const auth={username:'fixture',password:'synthetic'};
 const desktop=await browser.newContext({httpCredentials:auth,viewport:{width:1440,height:950}});
 const page=await desktop.newPage();
@@ -92,12 +92,58 @@ try{
   assert.equal(await page.locator('html').getAttribute('data-theme'),'Dark');
   await page.screenshot({path:'validation-results/settings-dark.png'});
 
+  await go('/investigate/firewall');
+  await visible(page.getByRole('heading',{name:'Firewall',exact:true}));
+  await visible(page.getByText('Select managed scopes in Settings to synchronize Cloudflare blocks.'));
+  await page.getByRole('link',{name:'Trusted IPs',exact:true}).click();
+  await page.getByLabel('Trusted IP or CIDR').fill('203.0.113.7');
+  await page.getByLabel('Reason',{exact:true}).fill('Firewall browser fixture');
+  await page.getByRole('button',{name:'Add trusted IP'}).click();
+  const trusted=page.getByRole('table',{name:'Trusted IPs'});
+  await visible(trusted.getByText('203.0.113.7/32'));
+  page.once('dialog',dialog=>dialog.accept());
+  await trusted.getByRole('button',{name:'Remove'}).click();
+  await trusted.waitFor({state:'hidden'});
+
+  const zone={Kind:'zones',ID:'1'.repeat(32),Name:'Browser fixture zone'};
+  const info={Configured:true,Scopes:[zone],Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false};
+  const fixtureBlocks=[];
+  await page.route('**/api/v1/firewall/blocks*',async route=>{
+    const request=route.request();
+    if(request.method()==='POST'){
+      const form=request.postDataJSON();
+      assert.equal(form.Duration,3600);
+      assert.equal(form.Scope,zone.ID);
+      fixtureBlocks.push({ID:'2'.repeat(32),Target:form.Target,Origin:'manual',Scope:zone,Reason:form.Reason});
+      await route.fulfill({status:204});
+    }else if(request.method()==='DELETE'){
+      assert.equal(request.postDataJSON().ID,fixtureBlocks[0].ID);
+      fixtureBlocks.pop();
+      await route.fulfill({status:204});
+    }else {
+      await route.fulfill({json:{...info,Items:fixtureBlocks}});
+    }
+  });
+  await go('/investigate/firewall');
+  await page.getByLabel('IP or CIDR',{exact:true}).fill('8.8.8.8');
+  await page.getByRole('textbox',{name:'Block reason',exact:true}).fill('Browser block fixture');
+  await page.getByRole('button',{name:'Block',exact:true}).click();
+  await visible(page.getByText('Browser block fixture',{exact:true}));
+  await page.screenshot({path:'validation-results/firewall.png'});
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Unblock',exact:true}).click();
+  await page.getByRole('button',{name:'Unblock',exact:true}).waitFor({state:'hidden'});
+
   const mobile=await browser.newContext({...devices['Pixel 7'],httpCredentials:auth});
   const small=await mobile.newPage();
   await small.goto(base+'/investigate/requests');
   await visible(small.getByRole('heading',{name:'Requests'}));
   assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await small.screenshot({path:'validation-results/mobile.png'});
+  await small.goto(base+'/investigate/firewall');
+  await visible(small.getByRole('heading',{name:'Firewall',exact:true}));
+  assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await small.screenshot({path:'validation-results/firewall-mobile.png'});
   assert.deepEqual(failures,[]);
   console.log('Browser acceptance passed');
 }finally{

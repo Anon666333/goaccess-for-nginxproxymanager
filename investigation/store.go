@@ -107,14 +107,18 @@ func (s *Store) initialize() error {
 	if err := s.writer.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("database schema %d requires a newer release", version)
 	}
-	if version < 2 {
-		migration := schema
+	if version < 3 {
+		migration := ""
+		if version == 0 {
+			migration = schema
+		}
 		if version == 1 {
 			migration = "ALTER TABLE events ADD COLUMN detected INTEGER NOT NULL DEFAULT 0; UPDATE events SET detected=first; PRAGMA user_version=2;"
 		}
+		migration += "\n" + firewallSchema
 		tx, err := s.writer.Begin()
 		if err != nil {
 			return err

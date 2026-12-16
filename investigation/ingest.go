@@ -46,12 +46,13 @@ type Metrics struct {
 }
 
 type Ingestor struct {
-	db      *Store
-	root    *os.Root
-	geo     Geo
-	metrics *Metrics
-	notify  *Notifier
-	updates *Broadcast
+	firewall *firewall
+	db       *Store
+	root     *os.Root
+	geo      Geo
+	metrics  *Metrics
+	notify   *Notifier
+	updates  *Broadcast
 
 	allowed           map[string]bool
 	archives, enabled bool
@@ -426,6 +427,10 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 	}
 	defer tx.Rollback()
 	var pending []Event
+	var candidates map[string]bool
+	if i.firewall != nil && i.firewall.observe.Load() {
+		candidates = make(map[string]bool)
+	}
 	if i.notify == nil || len(i.notify.targets) == 0 {
 		cfg.WebhookEnabled = false
 	}
@@ -467,6 +472,9 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 				}
 			}
 			if len(ind) > 0 {
+				if candidates != nil && len(candidates) < 128 && !r.Internal && r.Time >= now.Unix()-3600 {
+					candidates[r.IP] = true
+				}
 				js, _ := json.Marshal(r.Indicators)
 				if _, err = tx.ExecContext(ctx, "UPDATE requests SET indicators=? WHERE id=?", string(js), r.ID); err != nil {
 					return err
@@ -489,6 +497,9 @@ func (i *Ingestor) commit(ctx context.Context, cp checkpoint, rows []parsed, cfg
 	}
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	for ip := range candidates {
+		i.firewall.queueDetection(ip)
 	}
 	i.metrics.Malformed.Add(malformed)
 	i.metrics.Expired.Add(expired)

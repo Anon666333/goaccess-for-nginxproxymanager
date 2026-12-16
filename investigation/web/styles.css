@@ -11,7 +11,7 @@ main{max-width:1600px;margin:auto;padding:26px clamp(12px,4vw,45px) 50px}h1,h2,p
 section,.card{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:15px;margin-bottom:12px;min-width:0}
 .cards,.columns,.fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr))}.columns{grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr))}
 .card strong{display:block;font-size:25px;font-variant-numeric:tabular-nums}.card span,label{color:var(--muted);font-size:13px}
-.controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fields{margin:10px 0}label{display:grid;gap:3px;min-width:0}label:has([type=checkbox]){display:flex;align-items:center}
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.fields{margin:10px 0}label{display:grid;gap:3px;min-width:0}label:has([type=checkbox]){display:flex;align-items:center}label[hidden]{display:none}
 input,select,button,.button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:7px 10px;min-height:37px;color:var(--text);background:var(--surface);max-width:100%}
 label input, label select { width:100%; min-width:0 }
 label input[type=checkbox] { width:auto; min-height:0 }

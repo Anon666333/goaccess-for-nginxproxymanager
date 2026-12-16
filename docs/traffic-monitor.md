@@ -1,4 +1,4 @@
-# GoAccess Traffic Monitor 0.1.0
+# GoAccess Traffic Monitor 0.2.0
 
 Traffic Monitor adds a retained request history and passive security investigations to GoAccess for Nginx Proxy Manager. GoAccess 1.12 still produces the original aggregate report. Open it at `/analytics/` from the navigation or the Overview page. Existing redirection and error reports remain at `/redirection/` and `/error/` where enabled.
 
@@ -23,6 +23,8 @@ The index discovers supported files in the top level of `/opt/log`, reads them i
 The `Client` field is the IP recorded by NPM. To retain real visitor addresses through Cloudflare or another proxy, verify NPM's real-IP behavior and limit trusted sources to your actual proxy networks. Requests to the monitoring server cannot supply a visitor IP via a forwarded header. Internal-network CIDRs classify recorded IPs only. Addresses may be shared between users, proxies, VPN clients, or NAT clients. Geographic data is approximate and read locally from the configured MMDBs, including ASN organization when present.
 
 ## Configuration
+
+The Portainer stack defaults to UTC. Set `GOACCESS_TZ` in the stack environment to use a different IANA time zone.
 
 Use **Settings** for runtime changes. The defaults are 30 days of indexed requests, a 512 MiB request database budget, 100 live feed rows, and a 15-minute observed-visitor window. Settings also accept internal CIDRs, a query-key allowlist, security thresholds, and webhook eligibility. Watch entries are managed on **Watchlist**. Settings save to SQLite and survive a restart.
 
@@ -54,9 +56,13 @@ The [upstream configuration reference](../README.md#additional-environment-infor
 
 **Security** groups signals by recorded IP, service, and rule and lets an operator open the supporting request and acknowledge the group. A group records the detection timestamp, its first and last matching activity, and the occurrence count. New activity after an idle cooldown can reopen an acknowledged group. Rules cover repeated 401/403/404 responses, failed POST activity around an authentication route, endpoint diversity near failed responses, known-sensitive paths, high request rates, unique endpoint/service count, scanner-like agent strings, unusual methods, and watchlist matches. These signals describe observations that warrant investigation. Watchlist kinds support an exact IP, CIDR, and glob patterns for domains, paths, and user agents. Watches match new indexed requests. Editing or creating a watch does not rescan history.
 
+## Firewall integration
+
+The optional Firewall page manages Cloudflare IP Access Rules for selected accounts and zones. It includes a trusted allowlist, scheduled expiration, dry-run automation, audit history, and optional AbuseIPDB and upstream security activity. See the [setup, permissions, deployment and REST API guide](firewall.md).
+
 ## API and automation
 
-Create an integration credential in Settings and select the smallest set of read scopes needed. The credential is shown once, is stored as a SHA-256 digest, and can be revoked. Send it in the `Authorization: Bearer …` header. Basic operator authentication is used for mutations, with same-origin checks and an explicit action header.
+Create an integration credential in Settings and select the smallest set of read scopes needed. The credential is shown once, is stored as a SHA-256 digest, and can be revoked. Send it in the `Authorization: Bearer …` header. Basic operator authentication protects settings and browser mutations with same-origin checks and an explicit action header. A dedicated [firewall:write credential](firewall.md#rest-api) permits the documented firewall API mutations.
 
 | GET path under `/api/v1` | Scope | Common options |
 | --- | --- | --- |

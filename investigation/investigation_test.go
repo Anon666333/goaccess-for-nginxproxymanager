@@ -226,7 +226,7 @@ func TestAtomicCheckpointAndRetention(t *testing.T) {
 		t.Fatal("retention failed")
 	}
 	var version int
-	if err = db.reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err = db.reader.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatalf("schema %d %v", version, err)
 	}
 	pressure := filepath.Join(logs, "proxy-host-3_access.log")

@@ -5,7 +5,7 @@ Due to the other priorities and projects I will be updating this code at least o
 ```
 # GoAccess for Nginx Proxy Manager Logs
 
-**Traffic Monitor fork** adds live request monitoring, retained request search and CSV exports, service and visitor profiles, security investigations, watchlists, and an authenticated API. See the [Traffic Monitor guide](docs/traffic-monitor.md) and [Portainer stack](compose.portainer.yml). The upstream aggregate report is available at `/analytics/`. The original upstream usage examples below describe the upstream image.
+**Traffic Monitor fork** adds live request monitoring, retained request search and CSV exports, service and visitor profiles, security investigations, watchlists, an authenticated API, and optional Cloudflare firewall management. See the [Traffic Monitor guide](docs/traffic-monitor.md), [Firewall and API setup](docs/firewall.md), [Portainer stack](compose.portainer.yml), and [release notes](docs/release-notes.md). The upstream aggregate report is available at `/analytics/`. The original upstream usage examples below describe the upstream image.
   
 Still in development... You might need to wait a bit if you have a large amount of logs for it to parse.
 
@@ -130,7 +130,7 @@ volumes:
 | `-e BASIC_AUTH=True/False`         |   (Optional) Defaults to False. Set to True to enable nginx basic authentication.  Docker container needs to stopped or restarted each time this flag is modified. This allows for the .htpasswd file to be changed accordingly.   |
 | `-e BASIC_AUTH_USERNAME=user`         |   (Optional) Requires BASIC_AUTH to bet set to True.  Username for basic authentication.     |
 | `-e BASIC_AUTH_PASSWORD=pass`         |   (Optional) Requires BASIC_AUTH to bet set to True.  Password for basic authentication.     |
-| `-e EXCLUDE_IPS=`         |   (Optional) IP Addresses or range of IPs delimited by comma refer to https://goaccess.io/man. For example: 192.168.0.1-192.168.0.100 or 127.0.0.1,192.168.0.1-192.168.0.100   |
+| `-e EXCLUDE_IPS=`         |   (Optional) IP Addresses or range of IPs delimited by comma refer to https://goaccess.io/man. For example: 192.0.2.10-192.0.2.20 or 203.0.113.5,198.51.100.10-198.51.100.20 |
 | `-e INCLUDE_PROXY_HOSTS=`         |   (Optional) Only consume the list of provided proxy hosts. This is a comma separated list containing the proxy host number for example "11,21". This would consume proxy-host-11_access.log* and proxy-host-21_access.log* . The host number can be found right clicking on the 3 dots on the proxy host line in the GUI.  |
 | `-e LOG_TYPE=`         |   (Optional) By default the configuration will be set to read NPM logs. Options are: CUSTOM, NPM, NPM+R, TRAEFIK, NCSA_COMBINED, CADDY_V1. More information below.|
 | `-e LOG_TYPE_FILE_PATTERN=`         |   (Optional) Only to be used with LOG_TYPE=NCSA_COMBINED or CADDY_V1. This parameter will pass along the file type you are trying match. For example you can pass -e LOG_TYPE_FILE_PATTERN="*.log" or -e LOG_TYPE_FILE_PATTERN="access.log". The default is *.log. Please keep it simple as I have not tested this completely. Use at your own RISK! |

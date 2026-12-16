@@ -45,7 +45,7 @@ func (s *Settings) validate() error {
 	if s.WebhookEvents == nil {
 		s.WebhookEvents = []string{}
 	}
-	if len(s.InternalCIDRs) > 64 || len(s.QueryKeys) > 24 || len(s.WebhookEvents) > 2 {
+	if len(s.InternalCIDRs) > 64 || len(s.QueryKeys) > 24 || len(s.WebhookEvents) > len(webhookKinds) {
 		return errors.New("too many entries")
 	}
 	s.internal = nil
@@ -68,7 +68,7 @@ func (s *Settings) validate() error {
 		}
 	}
 	for _, kind := range s.WebhookEvents {
-		if kind != "security" && kind != "watchlist" {
+		if !contains(webhookKinds, kind) {
 			return errors.New("unknown notification type")
 		}
 	}

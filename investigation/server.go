@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.1.0"
+const version = "0.2.0"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
@@ -56,6 +56,7 @@ func (b *Broadcast) publish() {
 }
 
 type Server struct {
+	firewall                        *firewall
 	updates                         *Broadcast
 	db                              *Store
 	metrics                         *Metrics
@@ -90,12 +91,25 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	write := r.Method != http.MethodGet && r.Method != http.MethodHead
 	authorization := r.Header.Get("Authorization")
 	var operator bool
+	actor := s.user
+	if s.edgeKey != "" {
+		actor = r.Header.Get("X-Investigation-User")
+	}
+	bearerWrite := false
 	if isAPI && strings.HasPrefix(authorization, "Bearer ") {
-		if write || !s.allowToken(r.Context(), strings.TrimPrefix(authorization, "Bearer "), route) {
+		credential := strings.TrimPrefix(authorization, "Bearer ")
+		scope, allowedRoute := scopes[route]
+		if write {
+			scope, allowedRoute = firewallWrite, firewallOperation(r.Method, route)
+		}
+		var id int64
+		id, bearerWrite = s.tokenScope(r.Context(), credential, scope)
+		if !allowedRoute || !bearerWrite {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			fail(w, 401, "A valid credential with the required scope is required")
 			return
 		}
+		actor = fmt.Sprintf("api:%d", id)
 	} else {
 		operator = s.webOperator(r)
 		if !operator {
@@ -104,7 +118,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if write {
+	if write && !bearerWrite {
 		if !isAPI || !operator || r.Header.Get("X-Investigation-Action") != "1" || crossSite(r) {
 			fail(w, 403, "Same-origin operator action required")
 			return
@@ -126,12 +140,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if route == "export" {
 		timeout = 15 * time.Second
 	}
+	if strings.HasPrefix(route, "firewall/") {
+		timeout = 9 * time.Second
+	}
 	if route == "test-webhook" {
 		timeout = 5 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
+	if strings.HasPrefix(route, "firewall/") {
+		s.serveFirewall(w, r, route, operator, clean(actor, 100))
+		return
+	}
 	if write {
 		s.mutate(w, r, route)
 		return
@@ -171,23 +192,35 @@ func crossSite(r *http.Request) bool {
 }
 
 var scopes = map[string]string{
+	"firewall/blocks": firewallRead, "firewall/status": firewallRead, "firewall/reputation": firewallRead,
+	"firewall/trusted": firewallRead, "firewall/rules": firewallRead, "firewall/executions": firewallRead,
+	"firewall/audit": firewallRead, "firewall/health": firewallRead, "firewall/activity": firewallRead,
 	"requests": "requests", "recent": "requests", "export": "export", "stream": "live", "visitors": "visitors", "visitor": "visitors", "visitor-breakdown": "visitors", "service-breakdown": "services",
 	"services": "services", "service": "services", "events": "security", "event": "security", "matches": "watchlist", "health": "health", "summary": "summary",
 }
 
 func (s *Server) allowToken(ctx context.Context, token, route string) bool {
 	scope, ok := scopes[route]
-	if !s.authRequired || !ok || len(token) != 64 {
+	if !ok {
 		return false
+	}
+	_, allowed := s.tokenScope(ctx, token, scope)
+	return allowed
+}
+
+func (s *Server) tokenScope(ctx context.Context, token, scope string) (int64, bool) {
+	if !s.authRequired || scope == "" || len(token) != 64 {
+		return 0, false
 	}
 	raw, e := hex.DecodeString(token)
 	if e != nil {
-		return false
+		return 0, false
 	}
 	sum := sha256.Sum256(raw)
 	var list string
-	err := s.db.reader.QueryRowContext(ctx, "SELECT scopes FROM tokens WHERE digest=?", hex.EncodeToString(sum[:])).Scan(&list)
-	return err == nil && contains(strings.Split(list, ","), scope)
+	var id int64
+	err := s.db.reader.QueryRowContext(ctx, "SELECT id,scopes FROM tokens WHERE digest=?", hex.EncodeToString(sum[:])).Scan(&id, &list)
+	return id, err == nil && contains(strings.Split(list, ","), scope)
 }
 
 func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +234,7 @@ func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
 		file, typ = "app.js", "application/javascript; charset=utf-8"
 	case "/investigate/styles.css":
 		file, typ = "styles.css", "text/css; charset=utf-8"
-	case "/", "/investigate", "/investigate/", "/investigate/live", "/investigate/visitors", "/investigate/services", "/investigate/requests", "/investigate/security", "/investigate/watchlist", "/investigate/settings":
+	case "/", "/investigate", "/investigate/", "/investigate/live", "/investigate/visitors", "/investigate/services", "/investigate/requests", "/investigate/security", "/investigate/watchlist", "/investigate/firewall", "/investigate/settings":
 	default:
 		fail(w, 404, "Page not found")
 		return
@@ -681,7 +714,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		for _, a := range input.Scopes {
-			valid := false
+			valid := a == firewallWrite
 			for _, b := range scopes {
 				valid = valid || a == b
 			}
@@ -725,7 +758,7 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, route string) {
 }
 
 func newServer(db *Store, m *Metrics, n *Notifier) *Server {
-	return &Server{updates: &Broadcast{}, db: db, metrics: m, notify: n, connections: make(chan struct{}, 24), streams: make(chan struct{}, 8), expensive: make(chan struct{}, 2)}
+	return &Server{firewall: newFirewall(db, n), updates: &Broadcast{}, db: db, metrics: m, notify: n, connections: make(chan struct{}, 24), streams: make(chan struct{}, 8), expensive: make(chan struct{}, 2)}
 }
 
 func invalidAuthConfiguration(s *Server) error {
