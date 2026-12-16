@@ -59,28 +59,16 @@ fi
 # A host-port-free receiver on a real external Docker network validates service DNS.
 docker network create --internal "$hook_network" >/dev/null
 docker network connect "$hook_network" "$name"
-docker run -d --network "$hook_network" --network-alias n8n --name "$hook_receiver" node:22-alpine node -e '
-const http = require("node:http"), crypto = require("node:crypto");
-http.createServer((req,res) => {
-  const chunks = [];
-  req.on("data", chunk => chunks.push(chunk));
-  req.on("end", () => {
-    const body = Buffer.concat(chunks);
-    const signature = "sha256=" + crypto.createHmac("sha256","fixture-signing").update(body).digest("hex");
-    const event = JSON.parse(body);
-    const accepted = req.url === "/webhook/goaccess-security" && req.method === "POST"
-      && req.headers.authorization === "Bearer docker-fixture" && req.headers["x-goaccess-signature"] === signature
-      && req.headers["x-goaccess-event-id"] === event.event_id && event.type === "test";
-    res.writeHead(accepted ? 204 : 400).end();
-  });
-}).listen(5678,"0.0.0.0");
-' >/dev/null
+CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$work/webhook-receiver" validation/webhook-receiver.go
+chmod 0755 "$work/webhook-receiver"
+docker run -d --network "$hook_network" --network-alias n8n --name "$hook_receiver" --no-healthcheck --cap-drop=ALL \
+  -v "$work/webhook-receiver:/fixture-receiver:ro" --entrypoint /fixture-receiver "$image" >/dev/null
 webhook_id=$(curl "${auth[@]}" -H 'X-Investigation-Action: 1' -H 'Content-Type: application/json' \
   --data '{"Name":"Docker n8n fixture","URL":"http://n8n:5678/webhook/goaccess-security","ApprovedHost":"n8n","AllowHTTP":true,"Enabled":true,"Events":["security"],"Severity":3,"Attempts":2,"BackoffSeconds":2,"Headers":{"Authorization":"Bearer docker-fixture"},"Signing":"fixture-signing"}' \
   "$base/api/v1/webhooks/destinations" | node -pe 'JSON.parse(require("fs").readFileSync(0,"utf8")).id')
 waitfor "/api/v1/webhooks/health" 'Docker n8n fixture'
 for attempt in {1..15}; do
-  if docker exec "$hook_receiver" node -e 'const s=require("net").connect(5678,"127.0.0.1");s.on("connect",()=>s.destroy());s.on("error",()=>process.exit(1));'; then break; fi
+  if docker exec "$hook_receiver" curl -fsS http://127.0.0.1:5678/__ready; then break; fi
   sleep 1
 done
 curl "${auth[@]}" -X POST -H 'X-Investigation-Action: 1' "$base/api/v1/webhooks/test?id=$webhook_id" >/dev/null
