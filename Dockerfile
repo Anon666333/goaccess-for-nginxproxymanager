@@ -87,6 +87,8 @@ RUN addgroup -S -g 10001 goan && adduser -S -D -H -u 10001 -G goan goan \
     && mkdir -p /goaccess-logs/archives /var/www/html /opt/data/goaccess \
     && chown -R 10001:10001 /goaccess-logs /goaccess-config /var/www/html /opt/data /opt/auth
 ENV INVESTIGATION_DATA=/opt/data/requests INVESTIGATION_CITY_DB=/goaccess-config/GeoLite2-City.mmdb INVESTIGATION_ASN_DB=/goaccess-config/GeoLite2-ASN.mmdb GOMEMLIMIT=88MiB GOMAXPROCS=1
+LABEL org.opencontainers.image.source="https://github.com/Anon666333/goaccess-for-nginxproxymanager"
+LABEL org.opencontainers.image.licenses="MIT"
 USER 10001:10001
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD curl -fsS --max-time 2 http://127.0.0.1:7880/__health || exit 1
 

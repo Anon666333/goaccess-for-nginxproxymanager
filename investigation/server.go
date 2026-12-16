@@ -152,8 +152,8 @@ func constantEqual(a, b string) bool {
 
 func (s *Server) webOperator(r *http.Request) bool {
 	if s.edgeKey != "" {
-		return constantEqual(r.Header.Get("X-Investigation-Edge"), s.edgeKey) &&
-			(!s.authRequired || r.Header.Get("X-Investigation-User") != "")
+		return s.authRequired && constantEqual(r.Header.Get("X-Investigation-Edge"), s.edgeKey) &&
+			r.Header.Get("X-Investigation-User") != ""
 	}
 	user, pass, ok := r.BasicAuth()
 	return ok && s.password != "" && constantEqual(user, s.user) && constantEqual(pass, s.password)
@@ -174,7 +174,7 @@ var scopes = map[string]string{
 
 func (s *Server) allowToken(ctx context.Context, token, route string) bool {
 	scope, ok := scopes[route]
-	if !ok || len(token) != 64 {
+	if !s.authRequired || !ok || len(token) != 64 {
 		return false
 	}
 	raw, e := hex.DecodeString(token)

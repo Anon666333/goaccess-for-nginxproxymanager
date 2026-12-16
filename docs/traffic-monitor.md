@@ -28,7 +28,7 @@ Use **Settings** for runtime changes. The defaults are 30 days of indexed reques
 
 | Environment variable | Default or behavior |
 | --- | --- |
-| `BASIC_AUTH` | Upstream defaults to disabled. The supplied stack enables it and requires nonempty credentials. |
+| `BASIC_AUTH` | The supplied stack enables it and requires nonempty credentials. Legacy deployments without Basic auth can open the aggregate report. The request index and investigation API require Basic authentication to be configured. |
 | `BASIC_AUTH_USERNAME`, `BASIC_AUTH_PASSWORD` | Dashboard operator credentials. Restart after changing. |
 | `INVESTIGATION_REQUIRE_AUTH` | When true, refuse to start with Basic authentication disabled. Enabled in the supplied stack. |
 | `INVESTIGATION_DATA` | `/opt/data/requests` in the image. Directory must be writable by the container user. |
@@ -99,6 +99,6 @@ If the index is empty, confirm `LOG_TYPE`, read permission, the Settings log cou
 
 Advanced indexing covers the standard NPM `proxy-host-<id>_access.log` format and recognized rotations in the mount root. GeoIP accuracy depends on the database age. Browser and OS names come from common user-agent signatures. Physically overwritten or deleted bytes cannot be recovered, and an indistinguishable overwrite cannot be proven from log text alone. Rotate by rename and let NPM reopen the file where available. Past security-window counts are based on requests in ingestion order, so a late archive import may produce incomplete historical detections. Webhook delivery is optional and non-durable. Watchlist and notification changes apply to subsequent indexing, and only retained evidence can be opened.
 
-Fetch `upstream`, review its changes and licenses, then merge upstream into the fork's `main`. The original engine assets and most format scripts remain in their upstream paths. The Go application and frontend are under `investigation/`. Revalidate both report paths and the restricted image before tagging a release. Never push to the upstream remote.
+Fetch `upstream`, review its changes and licenses, then merge upstream into the fork's `main`. For a shallow clone, first run `git fetch --unshallow upstream`. The original engine assets and most format scripts remain in their upstream paths. The Go application and frontend are under `investigation/`. Revalidate both report paths and the restricted image before tagging a release. The GitHub workflow runs browser journeys and performance checks before building the release platforms. Each architecture image is smoke-tested and scanned before it is pushed. The common version tag is published after all architecture jobs pass. Never push to the upstream remote.
 
 The wrapper retains Xavier's MIT license. GoAccess remains under Gerardo Orellana's MIT license and is shipped with its license notice. This product includes GeoLite Data created by MaxMind. GeoLite snapshots have separate terms and should be kept current. See the [GeoLite agreement](https://www.maxmind.com/en/geolite/eula) and [GoAccess source](https://github.com/allinurl/goaccess).

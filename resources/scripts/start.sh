@@ -34,7 +34,9 @@ INVESTIGATION_EDGE_KEY=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 umask 077
 printf 'proxy_set_header X-Investigation-Edge "%s";\n' "$INVESTIGATION_EDGE_KEY" > /tmp/investigation-edge.conf
 # Nginx owns authentication for both the original report and the investigation UI.
-sed "s/__BASIC_REALM__/$goan_auth_realm/g" /etc/nginx/goaccess.conf.template > /tmp/goaccess-nginx.conf
+legacy_home=0
+if [[ "$goan_auth_realm" == off ]]; then legacy_home=1; fi
+sed -e "s/__BASIC_REALM__/$goan_auth_realm/g" -e "s/__LEGACY_HOME__/$legacy_home/g"     /etc/nginx/goaccess.conf.template > /tmp/goaccess-nginx.conf
 # The edge key and password hash are unrelated to GoAccess's generated HTML.
 umask 027
 

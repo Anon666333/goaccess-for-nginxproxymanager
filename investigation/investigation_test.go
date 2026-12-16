@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/oschwald/maxminddb-golang/v2"
 )
 
 const fixtureTime = "02/Jan/2006:15:04:05 -0700"
@@ -50,6 +52,24 @@ func TestParseAndPrivacy(t *testing.T) {
 	cfg.QueryKeys = []string{"access_token"}
 	if cfg.validate() == nil {
 		t.Fatal("accepted sensitive allowlist key")
+	}
+}
+
+func TestBundledGeoDatabases(t *testing.T) {
+	city, err := maxminddb.Open(filepath.Join("..", "assests", "maxmind", "GeoLite2-City.mmdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer city.Close()
+	asn, err := maxminddb.Open(filepath.Join("..", "assests", "maxmind", "GeoLite2-ASN.mmdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer asn.Close()
+	var request Request
+	(Geo{city: city, asn: asn}).enrich(&request, netip.MustParseAddr("8.8.8.8"))
+	if request.Country == "" || request.ASN == 0 || request.Provider == "" {
+		t.Fatalf("missing local enrichment: %+v", request)
 	}
 }
 
@@ -352,6 +372,25 @@ func TestAuthenticationAuthorizationAndExport(t *testing.T) {
 	w = call("GET", apiPath+"export", "operator", "", "", "", false)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "'=test") || strings.Contains(w.Body.String(), "secret") {
 		t.Fatalf("unsafe export: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestEdgeAuthenticationRequiresConfiguredOperator(t *testing.T) {
+	s := &Server{edgeKey: "fixture-edge"}
+	r := httptest.NewRequest(http.MethodGet, apiPath+"requests", nil)
+	r.Header.Set("X-Investigation-Edge", s.edgeKey)
+	r.Header.Set("X-Investigation-User", "operator")
+	if s.webOperator(r) {
+		t.Fatal("disabled authentication allowed request API access")
+	}
+	s.authRequired = true
+	r.Header.Set("X-Investigation-Edge", "wrong-edge")
+	if s.webOperator(r) {
+		t.Fatal("untrusted edge header allowed request API access")
+	}
+	r.Header.Set("X-Investigation-Edge", s.edgeKey)
+	if !s.webOperator(r) {
+		t.Fatal("authenticated Nginx operator was rejected")
 	}
 }
 

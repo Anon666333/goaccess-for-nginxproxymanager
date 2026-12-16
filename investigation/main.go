@@ -44,7 +44,7 @@ func run() error {
 		return err
 	}
 	format := env("LOG_TYPE", "NPM")
-	s.ingestionEnabled = format == "" || format == "NPM" || format == "NPM+R" || format == "NPM+ALL"
+	s.ingestionEnabled = s.authRequired && (format == "" || format == "NPM" || format == "NPM+R" || format == "NPM+ALL")
 	s.archives = strings.EqualFold(os.Getenv("INVESTIGATION_ARCHIVES"), "true")
 	logRoot := env("INVESTIGATION_LOG_DIR", "/opt/log")
 	var root *os.Root
