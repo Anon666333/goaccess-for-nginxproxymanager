@@ -6,9 +6,9 @@ Traffic Monitor adds a retained request history and passive security investigati
 
 Use [compose.portainer.yml](../compose.portainer.yml) as the stack. Before creating or updating the stack:
 
-1. Set `BASIC_AUTH_USERNAME` and `BASIC_AUTH_PASSWORD` in Portainer's stack environment. Set `GOACCESS_IMAGE` to a published version or immutable image digest if selecting a different build. A version tag in the Compose file is usable once the release workflow has published it. To evaluate source before release, build the image locally and point the stack to the resulting tag.
-2. Confirm the container user (UID and GID 10001) has read and directory traversal access to `/var/log/nginx-proxy-manager` and its files. A normal readable directory and readable log files are sufficient. Keep the stack mount read-only.
-3. Start the stack and open `http://127.0.0.1:7880/` from your LAN. Use an HTTPS reverse proxy when sending Basic credentials or API tokens over a network. The stack binds specifically to `127.0.0.1:7880` and uses a named application-data volume.
+1. Set `BASIC_AUTH_USERNAME`, `BASIC_AUTH_PASSWORD`, and `NPM_LOG_DIR` in Portainer's stack environment. Set `GOACCESS_BIND_IP` to the host interface address if connecting from another machine. The default binds to loopback. Set `GOACCESS_IMAGE` to a published version or immutable image digest if selecting a different build. A version tag in the Compose file is usable once the release workflow has published it. To evaluate source before release, build the image locally and point the stack to the resulting tag.
+2. Confirm the container user (UID and GID 10001) has read and directory traversal access to the directory configured in `NPM_LOG_DIR` and its files. A normal readable directory and readable log files are sufficient. Keep the stack mount read-only.
+3. Start the stack and open port 7880 on the configured host interface. Use an HTTPS reverse proxy when sending Basic credentials or API tokens over a network. The stack uses a named application-data volume.
 
 The stack specifies 0.5 CPU, 512 MiB memory, a memory+swap limit of 512 MiB, and 64 PIDs. It drops Linux capabilities, runs as UID 10001, uses container health checks, and rotates JSON container logs. No Docker socket or additional service is required. Set `TZ=America/Toronto` for GoAccess; the request index respects the UTC offset in each NPM timestamp, and the frontend displays dates in the browser's timezone.
 
@@ -29,6 +29,8 @@ Use **Settings** for runtime changes. The defaults are 30 days of indexed reques
 | Environment variable | Default or behavior |
 | --- | --- |
 | `BASIC_AUTH` | The supplied stack enables it and requires nonempty credentials. Legacy deployments without Basic auth can open the aggregate report. The request index and investigation API require Basic authentication to be configured. |
+| `GOACCESS_BIND_IP` | Host interface for the published port. Defaults to loopback. |
+| `NPM_LOG_DIR` | Required absolute host path for the read-only NPM log mount. |
 | `BASIC_AUTH_USERNAME`, `BASIC_AUTH_PASSWORD` | Dashboard operator credentials. Restart after changing. |
 | `INVESTIGATION_REQUIRE_AUTH` | When true, refuse to start with Basic authentication disabled. Enabled in the supplied stack. |
 | `INVESTIGATION_DATA` | `/opt/data/requests` in the image. Directory must be writable by the container user. |

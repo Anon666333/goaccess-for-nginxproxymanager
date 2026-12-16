@@ -3,7 +3,7 @@ services:
     image: ${GOACCESS_IMAGE:-ghcr.io/anon666333/goaccess-for-nginxproxymanager:v0.1.0}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:7880:7880"
+      - "${GOACCESS_BIND_IP:-127.0.0.1}:7880:7880"
     environment:
       TZ: America/Toronto
       LOG_TYPE: NPM
@@ -23,7 +23,7 @@ services:
       INVESTIGATION_WEBHOOK_URLS: ${INVESTIGATION_WEBHOOK_URLS:-}
       INVESTIGATION_WEBHOOK_PRIVATE_IP: ${INVESTIGATION_WEBHOOK_PRIVATE_IP:-}
     volumes:
-      - /var/log/nginx-proxy-manager:/opt/log:ro
+      - "${NPM_LOG_DIR:?Set the absolute NPM log directory}:/opt/log:ro"
       - goaccess-data:/opt/data
     cpus: 0.5
     mem_limit: 512m

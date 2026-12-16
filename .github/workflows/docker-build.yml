@@ -46,7 +46,7 @@ jobs:
       - name: Build candidate and validate Compose
         run: |
           docker build -t traffic-monitor:verify .
-          export BASIC_AUTH_USERNAME=fixture BASIC_AUTH_PASSWORD=synthetic
+          export BASIC_AUTH_USERNAME=fixture BASIC_AUTH_PASSWORD=synthetic NPM_LOG_DIR=/tmp/npm-fixture-logs
           docker compose -f compose.portainer.yml config --quiet
       - name: Validate container, browser journeys and performance
         run: |

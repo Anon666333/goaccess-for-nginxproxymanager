@@ -3,6 +3,7 @@ x/
 goan-dev/
 
 .env
+.env.local
 investigation/data/
 *.exe
 node_modules/
