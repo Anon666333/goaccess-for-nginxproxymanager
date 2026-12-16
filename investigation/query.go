@@ -61,7 +61,7 @@ func filters(values url.Values) (Filters, error) {
 		}
 		add("indicators NOT IN ('null','[]')")
 	}
-	for _, item := range [][2]string{{"agent", "agent"}, {"search", "target"}} {
+	for _, item := range [][2]string{{"agent", "agent"}, {"search", "target"}, {"target_search", "target"}} {
 		if v := values.Get(item[0]); v != "" {
 			add("instr(lower("+item[1]+"),lower(?))>0", v)
 		}

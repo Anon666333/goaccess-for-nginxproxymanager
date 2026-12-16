@@ -460,7 +460,11 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 			fail(w, 400, e.Error())
 			return
 		}
-		if q := r.URL.Query().Get("search"); q != "" {
+		q := r.URL.Query().Get("directory_search")
+		if q == "" {
+			q = r.URL.Query().Get("search")
+		}
+		if q != "" {
 			where = withCondition(where, "instr(lower("+field+"),lower(?))>0", q)
 		}
 		order := "count DESC,key ASC"

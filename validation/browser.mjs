@@ -82,6 +82,10 @@ try{
   assert.match(await csv.text(),/stream-check/);
   assert.doesNotMatch(await csv.text(),/discard-me/);
   await page.screenshot({path:'validation-results/requests.png'});
+  await go('/investigate/analytics?section=activity&search=stream-check');
+  await page.getByRole('link',{name:'Visitors',exact:true}).last().click();
+  await visible(page.getByRole('table',{name:'Visitors',exact:true}).getByRole('link',{name:'203.0.113.7',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.get('target_search'),'stream-check');
 
   await go('/investigate/security');
   await page.getByRole('link',{name:'sensitive-path',exact:true}).first().click();
@@ -139,7 +143,7 @@ try{
   await trusted.waitFor({state:'hidden'});
 
   const zone={Kind:'zones',ID:'1'.repeat(32),Name:'Browser fixture zone'};
-  const info={Configured:true,Scopes:[zone],Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false};
+  const info={Configured:true,Scopes:[zone],Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false,SecurityActivity:true};
   const fixtureBlocks=[];
   await page.route('**/api/v1/firewall/blocks*',async route=>{
     const request=route.request();
@@ -166,6 +170,19 @@ try{
   page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'Unblock',exact:true}).click();
   await page.getByRole('button',{name:'Unblock',exact:true}).waitFor({state:'hidden'});
+
+  await page.route('**/api/v1/firewall/activity?*',route=>route.fulfill({json:{
+    Counts:[{dimensions:{action:'block'},count:14},{dimensions:{action:'allow'},count:6}],
+    Events:[{action:'block',source:'fixture',clientIP:'8.8.8.8',rayName:'block-only'},{action:'allow',source:'fixture',clientIP:'1.1.1.1',rayName:'allow-only'}]
+  }}));
+  await page.getByRole('link',{name:'Upstream security activity',exact:true}).click();
+  await page.getByRole('button',{name:'Load past hour',exact:true}).click();
+  await page.getByRole('link',{name:'14',exact:true}).click();
+  await visible(page.getByText('block-only',{exact:true}));
+  assert.equal(await page.getByText('allow-only',{exact:true}).count(),0);
+  assert.equal(new URL(page.url()).searchParams.get('action'),'block');
+  await page.getByRole('link',{name:'Clear action'}).click();
+  await visible(page.getByText('allow-only',{exact:true}));
 
   const mobile=await browser.newContext({...devices['Pixel 7'],httpCredentials:auth});
   const small=await mobile.newPage();

@@ -7,7 +7,13 @@ const n=new Intl.NumberFormat(), dt=new Intl.DateTimeFormat(undefined,{dateStyle
 const time=(t)=>t?dt.format(t*1000):'—', count=(x)=>n.format(x);
 const bytes=(v)=>v>=1048576?(v/1048576).toFixed(1)+' MiB':v>=1024?(v/1024).toFixed(1)+' KiB':v+' B';
 const query=(values)=>new URLSearchParams(Object.entries(values).filter(([,v])=>v!==''&&v!=null)).toString();
-const url=(page,values={})=>base+(page==='overview'?'':page)+(query(values)?'?'+query(values):'');
+function url(page,values={}){
+  if(['visitors','services'].includes(page)&&values.search){
+    values={...values,target_search:values.search,search:null};
+  }
+  const suffix=query(values);
+  return base+(page==='overview'?'':page)+(suffix?'?'+suffix:'');
+}
 function node(tag, props={}, ...items) {
   const el=document.createElement(tag);
   for (const [k,v] of Object.entries(props)) if(v!=null) el.setAttribute(k,String(v));
@@ -52,7 +58,7 @@ function page(more){
     node('span',{},'Page '+(offset/50+1)),more&&offset<100000&&go('Next',view,{...state,offset:offset+50}));
 }
 function requestContext(){
-  const keep=['search','ip','cidr','service','endpoint','method','status','category','country','asn','provider','agent','browser','os','internal','indicator','watch','from','to','device','bot','resource','referrer','referrer_host','campaign','campaign_source','campaign_medium','hour','flagged','firewall','severity'];
+  const keep=['search','target_search','ip','cidr','service','endpoint','method','status','category','country','asn','provider','agent','browser','os','internal','indicator','watch','from','to','device','bot','resource','referrer','referrer_host','campaign','campaign_source','campaign_medium','hour','flagged','firewall','severity'];
   return Object.fromEntries(keep.filter(k=>state[k]).map(k=>[k,state[k]]));
 }
 const req=(label,extra)=>link(label,url('requests',{...requestContext(),...extra}));
@@ -90,7 +96,7 @@ function local(value){if(!value)return '';const d=new Date(value);return isNaN(d
 function filters(fields,extra={}){
   const inputs=fields.map(([key,label,choices])=>{
     const isDate=key==='from'||key==='to';
-    return field(key,label,isDate?local(state[key]):state[key],isDate?'datetime-local':'text',choices);
+    return field(key,label,isDate?local(state[key]):key==='search'?state[key]||state.target_search:state[key],isDate?'datetime-local':'text',choices);
   });
   const controls=view==='live'&&inputs.length>6
     ? [div('fields',inputs.slice(0,6)),node('details',{},node('summary',{},'More filters'),div('fields',inputs.slice(6)))]
@@ -99,7 +105,7 @@ function filters(fields,extra={}){
   f.onsubmit=(event)=>{
     event.preventDefault();
     const next={...requestContext(),...extra};
-    for(const [key,value] of new FormData(f)){delete next[key];if(value)next[key]=key==='from'||key==='to'?(local(state[key])===value?state[key]:new Date(value).toISOString()):value.trim();}
+    for(const [key,value] of new FormData(f)){delete next[key];if(key==='search')delete next.target_search;if(value)next[key]=key==='from'||key==='to'?(local(state[key])===value?state[key]:new Date(value).toISOString()):value.trim();}
     location.assign(url(view,next));
   };
   return f;
@@ -120,7 +126,7 @@ function activeFilters(){
   return node('nav',{'aria-label':'Investigation filters',class:'filter-context'},
     Object.entries(context).map(([key,value])=>{
       const next={...state,offset:null};delete next[key];
-      const label=requestFields.find(([name])=>name===key)?.[1]||labels[key]||key;
+      const label=key==='target_search'?'Target contains':requestFields.find(([name])=>name===key)?.[1]||labels[key]||key;
       const display=key==='from'||key==='to'?dt.format(new Date(value)):value;
       return link(label+' · '+display+' ×',url(view,next),'filter-chip');
     }),go('Clear all',view,{}));
@@ -280,7 +286,7 @@ async function analytics(){
     activeFilters(),div('controls',[['traffic','Traffic'],['audience','Audience'],['acquisition','Acquisition'],['activity','Investigation']]
       .map(([key,label])=>node('a',{href:url('analytics',{...ctx,section:key}),class:'button','aria-current':section===key&&!state.dimension?'page':null},label))),
     analyticsFilters(),reportStats(r),
-    section==='activity'&&div('controls',go('Visitors','visitors',ctx),go('Services','services',ctx),go('Security evidence','security',ctx),go('Firewall','firewall',{})),
+    section==='activity'&&div('controls',go('Visitors','visitors',ctx),go('Services','services',ctx),go('Security evidence','security',ctx),go('Blocked visitors','visitors',{...ctx,firewall:'blocked'}),go('Firewall','firewall',{})),
     section==='audience'&&!state.dimension&&await worldMap(r),
     div('columns',trend(r,'Requests','Requests over time'),trend(r,section==='audience'?'Visitors':'Bytes',section==='audience'?'Unique IPs over time':'Bandwidth over time')),
     observations?.items?.length&&panel('Security evidence in this selection',events(observations.items),go('All security evidence','security',ctx)),
@@ -336,7 +342,7 @@ async function directory(kind){
   if(!value){
     const results=await data(kind,state);
     mount(heading(views[kind],isIP?'Investigate the source IP recorded by NPM.':'Investigate domains and virtual hosts.'),
-      activeFilters(),panel('Search',filters([['search',isIP?'IP address':'Domain'],['sort','Sort by',[['size','Request volume'],['newest','Last activity'],['oldest','Name']]]])),
+      activeFilters(),panel('Search',filters([['directory_search',isIP?'IP address':'Domain'],['sort','Sort by',[['size','Request volume'],['newest','Last activity'],['oldest','Name']]]])),
       table(views[kind],[isIP?'Visitor':'Domain','Requests','History'],results.items.map(g=>[isIP?visitor(g.Key):service(g.Key),count(g.Count),go('Requests','requests',{...requestContext(),[key]:g.Key})])),page(results.more));
     return;
   }
@@ -358,7 +364,8 @@ async function directory(kind){
     cards({'Requests':count(p.Requests),'Successful / redirected':count(p.Success),'Failed':count(p.Failed),'Transferred':bytes(p.Bytes),
       [isIP?'Unique services':'Unique visitors']:count(isIP?p.Services:p.Visitors),[isIP?'Unique endpoints':'Recently seen visitors']:count(isIP?p.Endpoints:p.Active)}),
     activeFilters(),isIP&&firewallContext(value,true),
-    !isIP&&go('Service analytics','analytics',{...requestContext(),section:'activity'}),
+    !isIP&&div('controls',go('Service analytics','analytics',{...requestContext(),section:'activity'}),
+      go('Observed visitors with Cloudflare blocks','visitors',{...requestContext(),firewall:'blocked'})),
     panel('Activity',facts({'First seen':time(p.First),'Last seen':time(p.Last),
       'Traffic':[req(count(p.Internal)+' internal',{internal:true}),' / ',req(count(p.Requests-p.Internal)+' external',{internal:false})],
       ...(isIP?{'Approximate geography':p.Location?.Country?req([p.Location.City,p.Location.Country].filter(Boolean).join(', '),{country:p.Location.Country}):'Unknown',
@@ -742,10 +749,15 @@ async function firewallPage(){
     const zones=scopes.filter(s=>s.Kind==='zones'), selector=field('Zone','Managed zone',state.scope,'text',zones.map(s=>[s.ID,scopeLabel(s)])),output=div('');
     const button=act('Load past hour',async()=>{
       const r=await data('firewall/activity',{scope:selector.querySelector('select').value});
-      output.replaceChildren(r.CountError?hint(r.CountError):cards(Object.fromEntries((r.Counts||[]).map(c=>[c.dimensions.action,count(c.count)]))),
-        table('Cloudflare upstream events',['Time','Action','Source','Visitor','Ray ID'],(r.Events||[]).map(e=>[e.datetime,e.action,e.source,visitor(e.clientIP),e.rayName])));
+      const scope=selector.querySelector('select').value;
+      const items=(r.Events||[]).filter(e=>!state.action||state.action==='all'||e.action===state.action);
+      output.replaceChildren(r.CountError?hint(r.CountError):cards(Object.fromEntries((r.Counts||[]).map(c=>
+        [c.dimensions.action,go(count(c.count),'firewall',{tab:'activity',scope,action:c.dimensions.action},'')]))),
+        ...(state.action&&state.action!=='all'?[div('controls',node('span',{},'Action · '+state.action),go('Clear action','firewall',{tab:'activity',scope,action:'all'}))]:[]),
+        table('Cloudflare upstream events',['Time','Action','Source','Visitor','Ray ID'],items.map(e=>[e.datetime,e.action,e.source,visitor(e.clientIP),e.rayName])));
     });
-    mount(...top,panel('Cloudflare upstream activity',hint('Sampled Cloudflare event counts and recent events. Nginx request counts are separate.'),zones.length?[selector,button,output]:hint('Select a managed zone in Settings.')));
+    mount(...top,panel('Cloudflare upstream activity',hint('Sampled Cloudflare event counts and recent matching events. Nginx request counts are separate.'),zones.length?[selector,button,output]:hint('Select a managed zone in Settings.')));
+    if(state.action&&zones.some(zone=>zone.ID===state.scope))button.click();
     return;
   }
   const checked=new Set();
