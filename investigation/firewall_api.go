@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,8 @@ type firewallHealth struct {
 
 func firewallOperation(method, route string) bool {
 	return (method == http.MethodPost && (route == "firewall/blocks" || route == "firewall/trusted" || route == "firewall/reputation")) ||
-		(method == http.MethodDelete && (route == "firewall/blocks" || route == "firewall/trusted"))
+		(method == http.MethodDelete && (route == "firewall/blocks" || route == "firewall/trusted")) ||
+		(method == http.MethodPatch && route == "firewall/blocks")
 }
 
 func (s *Server) serveFirewall(w http.ResponseWriter, r *http.Request, route string, operator bool, actor string) {
@@ -84,7 +86,14 @@ func (s *Server) serveFirewall(w http.ResponseWriter, r *http.Request, route str
 }
 
 func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg firewallConfig, secrets firewallSecrets, operator bool) (any, error) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q["exclude"]) > 1 {
+		return nil, errors.New("Invalid query encoding or exclusion filter")
+	}
+	exclusions, err := parseExclusions(q.Get("exclude"))
+	if err != nil {
+		return nil, err
+	}
 	switch route {
 	case "firewall/settings":
 		if !operator {
@@ -100,6 +109,7 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 			}
 			prefixValue = p.Addr().String()
 		}
+		targetExcluded := prefixValue != "" && excludedTarget(exclusions, prefixValue)
 		health := []firewallHealth{}
 		all := []firewallBlock{}
 		lastKnown := []firewallBlock{}
@@ -115,10 +125,13 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 			}
 			health = append(health, firewallHealth{scope, checked, failure})
 			unknown = unknown || failure != ""
-			if route == "firewall/health" {
+			if route == "firewall/health" || targetExcluded {
 				continue
 			}
 			for _, block := range blocks {
+				if excludedTarget(exclusions, block.Target) {
+					continue
+				}
 				if prefixValue != "" {
 					p, err := canonicalTarget(block.Target)
 					ip, _ := canonicalTarget(prefixValue)
@@ -155,6 +168,9 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 				state = "blocked"
 			}
 		}
+		if targetExcluded {
+			state = "excluded"
+		}
 		sort.SliceStable(all, func(i, j int) bool {
 			if q.Get("sort") == "target" {
 				return all[i].Target < all[j].Target
@@ -163,7 +179,7 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		})
 		offset, _ := strconv.Atoi(q.Get("offset"))
 		offset = max(0, min(offset, len(all)))
-		result := map[string]any{"Health": health, "Configured": enabled, "ReputationConfigured": secrets.AbuseIPDB != "", "Automation": cfg.Automation, "CleanupPending": f.cleanupPending(ctx), "Scopes": cfg.Scopes, "SecurityActivity": cfg.SecurityActivity}
+		result := map[string]any{"Health": health, "Configured": enabled, "ReputationConfigured": secrets.AbuseIPDB != "", "Automation": cfg.Automation, "CleanupPending": f.cleanupPending(ctx), "Scopes": cfg.Scopes, "DefaultBlockScope": defaultBlockScope(cfg), "SecurityActivity": cfg.SecurityActivity}
 		if route != "firewall/health" {
 			result["Items"] = all[offset:min(offset+100, len(all))]
 			result["More"] = offset+100 < len(all)
@@ -192,11 +208,11 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		return f.rules(ctx)
 	case "firewall/audit", "firewall/executions":
 		offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
-		where := ""
+		where := excludeTargets(Filters{}, "target", exclusions)
 		if route == "firewall/executions" {
-			where = " WHERE actor LIKE 'automation:%'"
+			where = withCondition(where, "actor LIKE 'automation:%'")
 		}
-		rows, err := f.db.reader.QueryContext(ctx, "SELECT id,time,actor,action,kind,scope,target,reason,result FROM firewall_audit"+where+" ORDER BY id DESC LIMIT 101 OFFSET ?", max(0, min(1000000, offset)))
+		rows, err := f.db.reader.QueryContext(ctx, "SELECT id,time,actor,action,kind,scope,target,reason,result FROM firewall_audit"+where.where+" ORDER BY id DESC LIMIT 101 OFFSET ?", append(where.args, max(0, min(1000000, offset)))...)
 		if err != nil {
 			return nil, err
 		}
@@ -218,7 +234,11 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		if err != nil {
 			return nil, err
 		}
-		return f.activity(ctx, secrets.Cloudflare, scope)
+		activity, err := f.activity(ctx, secrets.Cloudflare, scope)
+		if err != nil || len(exclusions) == 0 {
+			return activity, err
+		}
+		return activity.exclude(exclusions)
 	}
 	return nil, errors.New("Unknown firewall endpoint")
 }
@@ -298,6 +318,11 @@ func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, 
 				}
 			}
 		}
+		if next.DefaultBlockScope != "" {
+			if _, err := blockScope(next, next.DefaultBlockScope); err != nil {
+				return nil, errors.New("Select a managed scope as the default for blocking")
+			}
+		}
 		seen := make(map[string]bool)
 		for index, scope := range next.Scopes {
 			if !scope.valid() || seen[scope.Kind+scope.ID] || secrets.Cloudflare == "" {
@@ -366,6 +391,20 @@ func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, 
 		}
 		return rule, f.audit(ctx, actor, action, firewallScope{Kind: rule.Kind, ID: rule.Scope}, "", fmtRuleActor(rule.ID)+" "+rule.Name, "accepted")
 	}
+	if route == "firewall/blocks" && r.Method == http.MethodPatch {
+		var input firewallBlockEdit
+		if !readJSON(w, r, &input) {
+			return nil, errResponseWritten
+		}
+		scope, err := findScope(cfg, input.Kind, input.Scope)
+		if err != nil {
+			return nil, err
+		}
+		if secrets.Cloudflare == "" {
+			return nil, errors.New("Cloudflare is not configured")
+		}
+		return f.editBlock(ctx, secrets.Cloudflare, scope, input, actor)
+	}
 	var input firewallMutation
 	if !readJSON(w, r, &input) {
 		return nil, errResponseWritten
@@ -429,7 +468,11 @@ func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, 
 		return map[string]any{"Remaining": remaining}, nil
 	}
 	if route == "firewall/blocks" {
-		scope, err := findScope(cfg, input.Kind, input.Scope)
+		scopeKey := input.Kind + "/" + input.Scope
+		if r.Method == http.MethodPost && input.Kind == "" && input.Scope == "" {
+			scopeKey = defaultBlockScope(cfg)
+		}
+		scope, err := blockScope(cfg, scopeKey)
 		if err != nil {
 			return nil, err
 		}
@@ -438,7 +481,7 @@ func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, 
 		} else if r.Method == http.MethodDelete {
 			err = f.remove(ctx, secrets.Cloudflare, scope, input.ID, actor, "unblock")
 		} else {
-			return nil, errors.New("Use POST or DELETE for blocks")
+			return nil, errors.New("Use POST, PATCH or DELETE for blocks")
 		}
 		if err != nil {
 			_ = f.audit(ctx, actor, "block-operation", scope, clean(input.Target, 80), "", err.Error())

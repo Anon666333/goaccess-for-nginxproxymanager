@@ -17,6 +17,7 @@ func escapeDBPath(path string) string {
 }
 
 type Filters struct {
+	exclusions    []netip.Prefix
 	where, order  string
 	args          []any
 	limit, offset int
@@ -32,9 +33,18 @@ func filters(values url.Values) (Filters, error) {
 	var parts []string
 	add := func(expr string, args ...any) { parts = append(parts, expr); f.args = append(f.args, args...) }
 	for k, v := range values {
-		if len(k) > 32 || len(v) != 1 || len(v[0]) > 1024 {
+		maxLength := 1024
+		if k == "exclude" {
+			maxLength = 2048
+		}
+		if len(k) > 32 || len(v) != 1 || len(v[0]) > maxLength {
 			return f, errors.New("invalid filter")
 		}
+	}
+	var err error
+	f.exclusions, err = parseExclusions(values.Get("exclude"))
+	if err != nil {
+		return f, err
 	}
 	for _, item := range requestFilters {
 		if v := values.Get(item[0]); v != "" && !((item[0] == "country" || item[0] == "provider") && v == "_unknown") {
@@ -251,7 +261,8 @@ func profile(ctx context.Context, s *Store, field, key string) (Profile, error) 
 
 func filteredProfile(ctx context.Context, s *Store, field, key string, f Filters) (Profile, error) {
 	p := Profile{Key: key, Groups: map[string][]Group{}}
-	args, where := f.args, f.where
+	selected := f.forRequests()
+	args, where := selected.args, selected.where
 	err := s.reader.QueryRowContext(ctx, "SELECT coalesce(min(time),0),coalesce(max(time),0),count(*),count(*) FILTER(WHERE status BETWEEN 200 AND 399),count(*) FILTER(WHERE status>=400),coalesce(sum(size),0),count(DISTINCT ip),count(DISTINCT service),count(DISTINCT path),count(DISTINCT ip) FILTER(WHERE time>=?),count(*) FILTER(WHERE internal) FROM requests"+where,
 		append([]any{time.Now().Add(-time.Duration(s.settingsNow().ActiveMinutes) * time.Minute).Unix()}, args...)...).
 		Scan(&p.First, &p.Last, &p.Requests, &p.Success, &p.Failed, &p.Bytes, &p.Visitors, &p.Services, &p.Endpoints, &p.Active, &p.Internal)
@@ -296,8 +307,9 @@ func filteredProfile(ctx context.Context, s *Store, field, key string, f Filters
 		ef = withCondition(ef, field+"=?", key)
 	}
 	if f.where != ef.where {
-		ef = withCondition(ef, "evidence IN (SELECT id FROM requests"+f.where+")", f.args...)
+		ef = withCondition(ef, "evidence IN (SELECT id FROM requests"+selected.where+")", selected.args...)
 	}
+	ef = excludeTargets(ef, "ip", f.exclusions)
 	p.Events, err = listEvents(ctx, s.reader, ef.where, ef.args, 10, 0)
 	return p, err
 }

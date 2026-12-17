@@ -157,6 +157,7 @@ func (s *Server) analytics(w http.ResponseWriter, r *http.Request, v url.Values)
 		fail(w, 400, err.Error())
 		return
 	}
+	f = f.forRequests()
 	var previousFilters Filters
 	previousStart := from - (to - from + 1)
 	if section == "overview" && dimension == "" && previousStart >= 0 {
@@ -168,6 +169,7 @@ func (s *Server) analytics(w http.ResponseWriter, r *http.Request, v url.Values)
 		old.Set("to", time.Unix(from-1, 0).UTC().Format(time.RFC3339))
 		previousFilters, _ = filters(old)
 		previousFilters, err = s.firewallRequestFilter(ctx, previousFilters, old)
+		previousFilters = previousFilters.forRequests()
 		if err != nil {
 			dbError(w, err)
 			return

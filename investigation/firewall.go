@@ -35,6 +35,7 @@ PRAGMA user_version=3;`
 
 type firewallConfig struct {
 	Scopes                                        []firewallScope
+	DefaultBlockScope                             string
 	SyncSeconds, ReputationHours, ReputationDaily int
 	Automation, AutoReputation, SecurityActivity  bool
 }
@@ -141,8 +142,16 @@ func (f *firewall) owned(ctx context.Context, scope firewallScope) (map[string]o
 	return out, rows.Err()
 }
 
+type firewallAuditWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 func (f *firewall) audit(ctx context.Context, actor, action string, scope firewallScope, target, reason, result string) error {
-	_, err := f.db.writer.ExecContext(ctx, "INSERT INTO firewall_audit(time,actor,action,kind,scope,target,reason,result) VALUES(?,?,?,?,?,?,?,?)",
+	return writeFirewallAudit(ctx, f.db.writer, actor, action, scope, target, reason, result)
+}
+
+func writeFirewallAudit(ctx context.Context, db firewallAuditWriter, actor, action string, scope firewallScope, target, reason, result string) error {
+	_, err := db.ExecContext(ctx, "INSERT INTO firewall_audit(time,actor,action,kind,scope,target,reason,result) VALUES(?,?,?,?,?,?,?,?)",
 		time.Now().Unix(), actor, action, scope.Kind, scope.ID, target, reason, result)
 	return err
 }
@@ -338,9 +347,9 @@ func (f *firewall) block(ctx context.Context, token string, scope firewallScope,
 	if err != nil {
 		return err
 	}
-	reason = clean(reason, 300)
-	if reason == "" || duration < 0 || duration > 365*86400 || (duration > 0 && duration < 60) {
-		return errors.New("Provide a reason and a duration between one minute and 365 days, or use permanent")
+	reason = strings.TrimSpace(clean(reason, 300))
+	if duration < 0 || duration > 365*86400 || (duration > 0 && duration < 60) {
+		return errors.New("Choose a duration between one minute and 365 days, or use permanent")
 	}
 	if err = f.safe(ctx, prefix); err != nil {
 		return err
@@ -405,7 +414,10 @@ func (f *firewall) block(ctx context.Context, token string, scope firewallScope,
 		return err
 	}
 	f.emit("firewall.blocked", actor, scope, target, reason)
-	return f.sync(ctx, token, scope)
+	if err := f.sync(ctx, token, scope); err != nil {
+		f.signal()
+	}
+	return nil
 }
 
 func (f *firewall) remove(ctx context.Context, token string, scope firewallScope, id, actor, action string) error {

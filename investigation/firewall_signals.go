@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -387,10 +389,11 @@ func (f *firewall) evaluate(ctx context.Context, ip string) {
 func fmtRuleActor(id int64) string { return "automation:" + strconv.FormatInt(id, 10) }
 
 type securityActivity struct {
-	Events, Counts json.RawMessage
-	From, To       time.Time
-	Sampled        bool
-	CountError     string
+	CountsFromRecentEvents bool
+	Events, Counts         json.RawMessage
+	From, To               time.Time
+	Sampled                bool
+	CountError             string
 }
 
 func (f *firewall) activity(ctx context.Context, token string, scope firewallScope) (securityActivity, error) {
@@ -462,4 +465,44 @@ func (f *firewall) queryActivity(ctx context.Context, token string, variables ma
 		return nil, errors.New("Invalid Cloudflare security event result")
 	}
 	return items, nil
+}
+func (activity securityActivity) exclude(prefixes []netip.Prefix) (securityActivity, error) {
+	var events []json.RawMessage
+	if err := json.Unmarshal(activity.Events, &events); err != nil {
+		return activity, err
+	}
+	matching := make([]json.RawMessage, 0, len(events))
+	byAction := make(map[string]int)
+	for _, raw := range events {
+		var event struct {
+			IP     string `json:"clientIP"`
+			Action string `json:"action"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return activity, err
+		}
+		if !excludedTarget(prefixes, event.IP) {
+			matching = append(matching, raw)
+			byAction[event.Action]++
+		}
+	}
+	type group struct {
+		Count      int               `json:"count"`
+		Dimensions map[string]string `json:"dimensions"`
+	}
+	counts := make([]group, 0, len(byAction))
+	for action, count := range byAction {
+		counts = append(counts, group{count, map[string]string{"action": action}})
+	}
+	sort.Slice(counts, func(i, j int) bool {
+		if counts[i].Count == counts[j].Count {
+			return counts[i].Dimensions["action"] < counts[j].Dimensions["action"]
+		}
+		return counts[i].Count > counts[j].Count
+	})
+	activity.Events, _ = json.Marshal(matching)
+	activity.Counts, _ = json.Marshal(counts)
+	activity.CountError = ""
+	activity.CountsFromRecentEvents = true
+	return activity, nil
 }

@@ -87,6 +87,23 @@ try{
   await visible(page.getByRole('table',{name:'Visitors',exact:true}).getByRole('link',{name:'203.0.113.7',exact:true}));
   assert.equal(new URL(page.url()).searchParams.get('target_search'),'stream-check');
 
+  await go('/investigate/requests');
+  const exclusionLabel='Exclude IPs and CIDRs (comma-separated)';
+  await page.getByLabel(exclusionLabel,{exact:true}).fill('8.8.8.8, 2001:db8::/32');
+  await page.getByRole('button',{name:'Apply filters'}).click();
+  await visible(page.getByRole('link',{name:'Exclude · 8.8.8.8 ×',exact:true}));
+  const filteredRequests=page.getByRole('table',{name:'Individual requests'});
+  await visible(filteredRequests);
+  assert.equal(await filteredRequests.getByRole('link',{name:'8.8.8.8',exact:true}).count(),0);
+  assert.equal(await filteredRequests.getByRole('link',{name:'2001:db8::d',exact:true}).count(),0);
+  const downloaded=await desktop.request.get(new URL(await page.getByRole('link',{name:'Export CSV'}).getAttribute('href'),base).href);
+  assert.doesNotMatch(await downloaded.text(),/8.8.8.8|2001:db8::d/);
+  await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Analytics',exact:true}).click();
+  await visible(page.getByRole('link',{name:'Exclude · 2001:db8::/32 ×',exact:true}));
+  await page.getByRole('link',{name:'Exclude · 2001:db8::/32 ×',exact:true}).click();
+  assert.equal(new URL(page.url()).searchParams.get('exclude'),'8.8.8.8');
+  await visible(page.getByRole('link',{name:'Exclude · 8.8.8.8 ×',exact:true}));
+
   await go('/investigate/security');
   await page.getByRole('link',{name:'sensitive-path',exact:true}).first().click();
   await visible(page.getByRole('heading',{name:'Supporting request'}));
@@ -143,33 +160,104 @@ try{
   await trusted.waitFor({state:'hidden'});
 
   const zone={Kind:'zones',ID:'1'.repeat(32),Name:'Browser fixture zone'};
-  const info={Configured:true,Scopes:[zone],Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false,SecurityActivity:true};
-  const fixtureBlocks=[];
+  const otherScope={Kind:'accounts',ID:'3'.repeat(32),Name:'Browser fixture account'};
+  const info={Configured:true,Scopes:[zone,otherScope],DefaultBlockScope:zone.Kind+'/'+zone.ID,Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false,SecurityActivity:true};
+  const fixtureBlocks=[], fixturePosts=[];
+  await page.route('**/api/v1/firewall/health',route=>route.fulfill({json:info}));
+  await page.route('**/api/v1/firewall/status?*',route=>{
+    const ip=new URL(route.request().url()).searchParams.get('ip');
+    const items=fixtureBlocks.filter(b=>b.Target===ip);
+    return route.fulfill({json:{...info,State:items.length?'blocked':'no_matching_block',Items:items}});
+  });
   await page.route('**/api/v1/firewall/blocks*',async route=>{
     const request=route.request();
     if(request.method()==='POST'){
       const form=request.postDataJSON();
-      assert.equal(form.Duration,3600);
       assert.equal(form.Scope,zone.ID);
-      fixtureBlocks.push({ID:'2'.repeat(32),Target:form.Target,Origin:'manual',Scope:zone,Reason:form.Reason});
+      fixturePosts.push(form);
+      fixtureBlocks.push({ID:String(fixturePosts.length).repeat(32),Target:form.Target,Origin:'manual',Scope:zone,Reason:form.Reason,Expires:0});
       await route.fulfill({status:204});
+    }else if(request.method()==='PATCH'){
+      const form=request.postDataJSON();
+      const block=fixtureBlocks.find(b=>b.ID===form.ID);
+      assert.ok(block);
+      if(form.Reason==='Reject me'){await route.fulfill({status:503,json:{error:'Fixture edit rejected'}});return;}
+      if(form.Reason!==undefined)block.Reason=form.Reason;
+      if(form.Expires!==undefined)block.Expires=form.Expires;
+      await route.fulfill({json:block});
     }else if(request.method()==='DELETE'){
-      assert.equal(request.postDataJSON().ID,fixtureBlocks[0].ID);
-      fixtureBlocks.pop();
+      const index=fixtureBlocks.findIndex(b=>b.ID===request.postDataJSON().ID);
+      assert.ok(index>=0);
+      fixtureBlocks.splice(index,1);
       await route.fulfill({status:204});
     }else {
       await route.fulfill({json:{...info,Items:fixtureBlocks}});
     }
   });
-  await go('/investigate/firewall');
-  await page.getByLabel('IP or CIDR',{exact:true}).fill('8.8.8.8');
-  await page.getByRole('textbox',{name:'Block reason',exact:true}).fill('Browser block fixture');
-  await page.getByRole('button',{name:'Block',exact:true}).click();
-  await visible(page.getByText('Browser block fixture',{exact:true}));
+  await go('/investigate/requests?ip=8.8.8.8&exclude=192.168.56.0%2F24');
+  const quickURL=page.url();
+  await page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).first().click();
+  await visible(page.getByText('Cloudflare block accepted.',{exact:true}).first());
+  assert.equal(page.url(),quickURL);
+  assert.equal(fixturePosts[0].Duration,0);
+  assert.equal(fixturePosts[0].Reason,'');
+  await go('/investigate/visitors?exclude=192.168.56.0%2F24');
+  await visible(page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).first());
+  await go('/investigate/security');
+  await visible(page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).first());
+
+  info.DefaultBlockScope='';
+  await go('/investigate/requests?ip=2001:db8::d&method=GET');
+  const chooseURL=page.url();
+  const quick=page.locator('form.inline-block').first();
+  await quick.getByRole('button',{name:'Block 2001:db8::d',exact:true}).click();
+  await visible(quick.getByText('Choose a managed scope for this block.',{exact:true}));
+  assert.equal(fixturePosts.length,1);
+  await quick.getByRole('combobox',{name:'Cloudflare scope',exact:true}).selectOption(zone.Kind+'/'+zone.ID);
+  await quick.getByRole('combobox',{name:'Duration',exact:true}).selectOption('3600');
+  await quick.getByLabel('Reason (optional)',{exact:true}).fill('Second browser block');
+  await quick.getByRole('button',{name:'Block 2001:db8::d',exact:true}).click();
+  await visible(quick.getByText('Cloudflare block accepted.',{exact:true}).first());
+  assert.equal(page.url(),chooseURL);
+  assert.equal(fixturePosts[1].Duration,3600);
+  assert.equal(fixturePosts[1].Reason,'Second browser block');
+  fixtureBlocks.pop();
+  info.DefaultBlockScope=zone.Kind+'/'+zone.ID;
+
+  await go('/investigate/firewall?exclude=192.168.56.0%2F24');
+  const editURL=page.url();
+  const blockTable=page.getByRole('table',{name:'Active blocks'});
+  await blockTable.getByText('Edit block',{exact:true}).click();
+  await blockTable.getByLabel('Reason (optional)',{exact:true}).fill('Browser block fixture');
+  await blockTable.getByRole('combobox',{name:'Expiration',exact:true}).selectOption('temporary');
+  const date=new Date(Date.now()+3600000);
+  const localDate=new Date(date-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  await blockTable.getByLabel('Expiration (local time)',{exact:true}).fill(localDate);
+  await blockTable.getByRole('button',{name:'Save block',exact:true}).click();
+  await visible(blockTable.getByText('Block updated.',{exact:true}));
+  await visible(blockTable.getByText('Browser block fixture',{exact:true}));
+  assert.ok(fixtureBlocks[0].Expires>Math.floor(Date.now()/1000));
+  await blockTable.getByLabel('Reason (optional)',{exact:true}).fill('Reject me');
+  await blockTable.getByRole('button',{name:'Save block',exact:true}).click();
+  await visible(blockTable.getByText('Fixture edit rejected',{exact:true}));
+  assert.equal(fixtureBlocks[0].Reason,'Browser block fixture');
+  await blockTable.getByLabel('Reason (optional)',{exact:true}).fill('');
+  await blockTable.getByRole('combobox',{name:'Expiration',exact:true}).selectOption('permanent');
+  await blockTable.getByRole('button',{name:'Save block',exact:true}).click();
+  await visible(blockTable.getByRole('cell',{name:'Permanent',exact:true}));
+  assert.equal(fixtureBlocks[0].Reason,'');
+  assert.equal(fixtureBlocks[0].Expires,0);
+  assert.equal(page.url(),editURL);
   await page.screenshot({path:'validation-results/firewall.png'});
   page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'Unblock',exact:true}).click();
   await page.getByRole('button',{name:'Unblock',exact:true}).waitFor({state:'hidden'});
+  await page.getByLabel('IP or CIDR',{exact:true}).fill('9.9.9.9');
+  await page.getByRole('button',{name:'Block',exact:true}).click();
+  await visible(page.getByRole('table',{name:'Active blocks'}).getByRole('link',{name:'9.9.9.9',exact:true}));
+  assert.equal(page.url(),editURL);
+  assert.equal(fixturePosts.at(-1).Duration,0);
+  assert.equal(fixturePosts.at(-1).Reason,'');
 
   await page.route('**/api/v1/firewall/activity?*',route=>route.fulfill({json:{
     Counts:[{dimensions:{action:'block'},count:14},{dimensions:{action:'allow'},count:6}],

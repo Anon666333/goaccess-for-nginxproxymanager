@@ -1,5 +1,10 @@
 # Traffic Monitor release notes
 
+## 0.4.0
+
+- Added removable IPv4, IPv6, and CIDR exclusions to investigation URLs, aggregates, results, and exports.
+- Added inline permanent blocking with a default scope, optional temporary durations and reasons, and in-place editing for GoAccess-managed rules.
+
 ## 0.3.2
 
 - Fixed the legacy test-all endpoint so it tracks results by stable event ID after delivery history is pruned.

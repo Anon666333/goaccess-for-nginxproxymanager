@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.3.2"
+const version = "0.4.0"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
@@ -372,6 +372,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 	case "analytics":
 		s.analytics(w, r, v)
 	case "requests", "recent", "matches", "export":
+		f = f.forRequests()
 		if route == "export" {
 			s.export(w, r, f)
 			return
@@ -442,6 +443,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 			fail(w, 400, "Invalid breakdown or missing profile key")
 			return
 		}
+		f = f.forRequests()
 		result, err := groupRows(ctx, s.db.reader, group, f.where, "count DESC,key ASC", f.args, f.limit+1, f.offset)
 		if err != nil {
 			dbError(w, err)
@@ -474,6 +476,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		if v.Get("sort") == "newest" {
 			order = "max(time) DESC,key ASC"
 		}
+		where = where.forRequests()
 		result, err := groupRows(ctx, s.db.reader, field, where.where, order, where.args, f.limit+1, f.offset)
 		if err != nil {
 			dbError(w, err)
@@ -481,7 +484,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		}
 		respond(w, 200, page(result, f.limit))
 	case "events":
-		eventFilter := Filters{}
+		eventFilter := excludeTargets(Filters{}, "ip", f.exclusions)
 		for _, k := range []string{"ip", "service", "rule"} {
 			if a := v.Get(k); a != "" {
 				eventFilter = withCondition(eventFilter, k+"=?", a)
@@ -491,7 +494,7 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 			eventFilter = withCondition(eventFilter, "severity=?", a)
 		}
 		eventContext := r.URL.Query()
-		for _, k := range []string{"id", "rule", "ack", "severity", "limit", "offset", "sort"} {
+		for _, k := range []string{"id", "rule", "ack", "severity", "limit", "offset", "sort", "exclude"} {
 			eventContext.Del(k)
 		}
 		if len(eventContext) > 0 {
@@ -519,7 +522,8 @@ func (s *Server) read(w http.ResponseWriter, r *http.Request, route string, oper
 		}
 		respond(w, 200, page(events, f.limit))
 	case "event":
-		item, err := scanEvent(s.db.reader.QueryRowContext(ctx, "SELECT "+eventColumns+" FROM events WHERE id=?", v.Get("id")))
+		ef := excludeTargets(withCondition(Filters{}, "id=?", v.Get("id")), "ip", f.exclusions)
+		item, err := scanEvent(s.db.reader.QueryRowContext(ctx, "SELECT "+eventColumns+" FROM events"+ef.where, ef.args...))
 		if err != nil {
 			dbError(w, err)
 			return

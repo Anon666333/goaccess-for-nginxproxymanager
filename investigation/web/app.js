@@ -8,6 +8,7 @@ const time=(t)=>t?dt.format(t*1000):'—', count=(x)=>n.format(x);
 const bytes=(v)=>v>=1048576?(v/1048576).toFixed(1)+' MiB':v>=1024?(v/1024).toFixed(1)+' KiB':v+' B';
 const query=(values)=>new URLSearchParams(Object.entries(values).filter(([,v])=>v!==''&&v!=null)).toString();
 function url(page,values={}){
+  values={exclude:state.exclude,...values};
   if(['visitors','services'].includes(page)&&values.search){
     values={...values,target_search:values.search,search:null};
   }
@@ -58,26 +59,26 @@ function page(more){
     node('span',{},'Page '+(offset/50+1)),more&&offset<100000&&go('Next',view,{...state,offset:offset+50}));
 }
 function requestContext(){
-  const keep=['search','target_search','ip','cidr','service','endpoint','method','status','category','country','asn','provider','agent','browser','os','internal','indicator','watch','from','to','device','bot','resource','referrer','referrer_host','campaign','campaign_source','campaign_medium','hour','flagged','firewall','severity'];
+  const keep=['exclude','search','target_search','ip','cidr','service','endpoint','method','status','category','country','asn','provider','agent','browser','os','internal','indicator','watch','from','to','device','bot','resource','referrer','referrer_host','campaign','campaign_source','campaign_medium','hour','flagged','firewall','severity'];
   return Object.fromEntries(keep.filter(k=>state[k]).map(k=>[k,state[k]]));
 }
 const req=(label,extra)=>link(label,url('requests',{...requestContext(),...extra}));
 const transfer=r=>r.SizeKnown===false||(r.SizeKnown==null&&r.Size===0)?'Unavailable':bytes(r.Size);
 function requestTable(items){
   return table('Individual requests',['Time','Visitor','Service','Endpoint','Method','Status','Country','Transferred','Details'],items.map(r=>[
-    node('time',{datetime:new Date(r.Time*1000).toISOString()},time(r.Time)),visitor(r.IP),service(r.Service),
+    node('time',{datetime:new Date(r.Time*1000).toISOString()},time(r.Time)),visitorCell(r.IP),service(r.Service),
     req(r.Path||'/',{service:r.Service,endpoint:r.Path}),r.Method,node('span',{class:r.Status>=400?'bad':null},req(r.Status,{status:r.Status})),
     r.Country?req(r.Country,{country:r.Country}):'—',transfer(r),
     node('details',{},node('summary',{},'Details'),facts({'Request':req('#'+r.ID,{id:r.ID}),'Target':r.Target,'Upstream':r.Upstream||'—','Transfer':transfer(r),
       'City':r.City||'—','Network':r.ASN?req('AS'+r.ASN+' '+r.Provider,{asn:r.ASN}):'—','User agent':r.Agent||'—',
       'Browser / OS':r.Browser+' / '+r.OS,'Traffic':r.Internal?'Internal':'External',
-      'Signals':r.Indicators?.length?div('controls',r.Indicators.map(rule=>link(rule,url('security',{ip:r.IP,service:r.Service,rule})))):'None'}),firewallContext(r.IP))
+      'Signals':r.Indicators?.length?div('controls',r.Indicators.map(rule=>link(rule,url('security',{...requestContext(),ip:r.IP,service:r.Service,rule})))):'None'}),firewallContext(r.IP,false,false))
   ]));
 }
 function events(items){
   return table('Potential security indicators',['Last seen','Rule','Severity','Visitor','Service','Occurrences','Status'],items.map(e=>[
     time(e.Last),link(e.Rule,url('security',{...requestContext(),id:e.ID,ip:e.IP,service:e.Service,rule:e.Rule})),
-    node('span',{class:e.Severity>1?'bad':null},['','Low','Medium','High'][e.Severity]),visitor(e.IP),service(e.Service),
+    node('span',{class:e.Severity>1?'bad':null},['','Low','Medium','High'][e.Severity]),visitorCell(e.IP),service(e.Service),
     count(e.Occurrences),e.Acknowledged?'Acknowledged':'Open'
   ]));
 }
@@ -94,18 +95,20 @@ function field(key,label,value='',type='text',choices){
 }
 function local(value){if(!value)return '';const d=new Date(value);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
 function filters(fields,extra={}){
+  fields=[['exclude','Exclude IPs and CIDRs (comma-separated)'],...fields];
   const inputs=fields.map(([key,label,choices])=>{
     const isDate=key==='from'||key==='to';
+    if(key==='exclude')return node('label',{},label,node('input',{name:key,value:state.exclude,maxlength:2048}));
     return field(key,label,isDate?local(state[key]):key==='search'?state[key]||state.target_search:state[key],isDate?'datetime-local':'text',choices);
   });
   const controls=view==='live'&&inputs.length>6
     ? [div('fields',inputs.slice(0,6)),node('details',{},node('summary',{},'More filters'),div('fields',inputs.slice(6)))]
     : div('fields',inputs);
-  const f=node('form',{},controls,div('controls filter-actions',submit('Apply filters'),go('Clear',view,{})));
+  const f=node('form',{},controls,div('controls filter-actions',submit('Apply filters'),go('Clear',view,{...extra,exclude:null})));
   f.onsubmit=(event)=>{
     event.preventDefault();
     const next={...requestContext(),...extra};
-    for(const [key,value] of new FormData(f)){delete next[key];if(key==='search')delete next.target_search;if(value)next[key]=key==='from'||key==='to'?(local(state[key])===value?state[key]:new Date(value).toISOString()):value.trim();}
+    for(const [key,value] of new FormData(f)){delete next[key];if(key==='search')delete next.target_search;if(value)next[key]=key==='exclude'?exclusionValues(value).join(','):key==='from'||key==='to'?(local(state[key])===value?state[key]:new Date(value).toISOString()):value.trim();}
     location.assign(url(view,next));
   };
   return f;
@@ -120,16 +123,18 @@ const requestFields=[['search','Target contains'],['ip','Source IP'],['cidr','CI
   ['firewall','Cloudflare IP Access Rules',[['','Any'],['blocked','Block confirmed'],['no_matching_block','No matching block'],['unknown','Status unavailable'],['unconfigured','Unconfigured']]],
   ['internal','Traffic',[['','Any'],['true','Internal'],['false','External']]],['indicator','Security rule'],['watch','Watchlist ID'],['id','Request ID'],
   ['from','From (local time)'],['to','To (local time)'],['sort','Sort by',[['newest','Newest'],['oldest','Oldest'],['size','Largest transfer'],['status','HTTP status']]]];
+const exclusionValues=value=>String(value||'').split(',').map(v=>v.trim()).filter(Boolean);
 function activeFilters(){
   const context=requestContext();
   if(!Object.keys(context).length)return null;
   return node('nav',{'aria-label':'Investigation filters',class:'filter-context'},
-    Object.entries(context).map(([key,value])=>{
+    Object.entries(context).flatMap(([key,value])=>{
+      if(key==='exclude')return exclusionValues(value).map((entry,i,list)=>link('Exclude · '+entry+' ×',url(view,{...state,offset:null,exclude:list.filter((_,j)=>j!==i).join(',')}),'filter-chip'));
       const next={...state,offset:null};delete next[key];
       const label=key==='target_search'?'Target contains':requestFields.find(([name])=>name===key)?.[1]||labels[key]||key;
       const display=key==='from'||key==='to'?dt.format(new Date(value)):value;
       return link(label+' · '+display+' ×',url(view,next),'filter-chip');
-    }),go('Clear all',view,{}));
+    }),go('Clear all',view,{exclude:null}));
 }
 const labels={timeline:'Traffic history',hour:'Hour of day (UTC)',service:'Services',status:'HTTP status',
   country:'Countries',method:'Methods',endpoint:'Endpoints',ip:'Visitors',asn:'ASN',provider:'Network providers',
@@ -334,7 +339,7 @@ async function live(){
   const mode=field('interval','Delivery',ms,'text',[[0,'Live stream'],[2000,'2-second refresh'],[5000,'5-second refresh'],[10000,'10-second refresh']]);
   mode.querySelector('select').onchange=(e)=>location.assign(url('live',{...state,interval:e.target.value}));
   mount(heading('Live Activity','Most recent '+h.LiveSize+' matching requests.',status,pause,mode),
-    panel('Feed filters',filters(requestFields,{interval:state.interval})),feed);
+    activeFilters(),panel('Feed filters',filters(requestFields,{interval:state.interval})),feed);
   addEventListener('pagehide',stop,{once:true});start();
 }
 async function directory(kind){
@@ -343,7 +348,7 @@ async function directory(kind){
     const results=await data(kind,state);
     mount(heading(views[kind],isIP?'Investigate the source IP recorded by NPM.':'Investigate domains and virtual hosts.'),
       activeFilters(),panel('Search',filters([['directory_search',isIP?'IP address':'Domain'],['sort','Sort by',[['size','Request volume'],['newest','Last activity'],['oldest','Name']]]])),
-      table(views[kind],[isIP?'Visitor':'Domain','Requests','History'],results.items.map(g=>[isIP?visitor(g.Key):service(g.Key),count(g.Count),go('Requests','requests',{...requestContext(),[key]:g.Key})])),page(results.more));
+      table(views[kind],[isIP?'Visitor':'Domain','Requests','History'],results.items.map(g=>[isIP?visitorCell(g.Key):service(g.Key),count(g.Count),go('Requests','requests',{...requestContext(),[key]:g.Key})])),page(results.more));
     return;
   }
   const charts={statuses:['HTTP responses',k=>req(k,{status:k})],timeline:['Requests by hour',k=>hour(k,{...requestContext(),[key]:value})],services:['Services',service],
@@ -353,17 +358,17 @@ async function directory(kind){
   if(groups.includes(state.group)){
     const result=await data(isIP?'visitor-breakdown':'service-breakdown',{...requestContext(),[key]:value,group:state.group,offset:state.offset});
     const [label,display]=charts[state.group];
-    mount(link('‹ '+value,url(kind,{...requestContext(),[key]:value})),heading(label,'Retained activity for '+value+'.'),
+    mount(link('‹ '+value,url(kind,{...requestContext(),[key]:value})),heading(label,'Retained activity for '+value+'.'),activeFilters(),filters([],{[key]:value,group:state.group}),
       table(label,[label,'Requests'],result.items.map(g=>[display(g.Key),count(g.Count)])),page(result.more));
     return;
   }
   const [p,recent]=await Promise.all([data(isIP?'visitor':'service',{...requestContext(),[key]:value}),data('requests',{...requestContext(),[key]:value,limit:12})]);
   mount(link('‹ '+views[kind],url(kind)),
     heading(p.Key,isIP?'NAT, proxies, and VPNs can share an address.':'Traffic observed for this virtual host.',
-      go('All requests','requests',{...requestContext(),[key]:value},'button primary'),go(count(p.WatchlistMatches)+' watchlist matches','watchlist',{[key]:value,matches:true})),
+      go('All requests','requests',{...requestContext(),[key]:value},'button primary'),go(count(p.WatchlistMatches)+' watchlist matches','watchlist',{...requestContext(),[key]:value,matches:true})),
     cards({'Requests':count(p.Requests),'Successful / redirected':count(p.Success),'Failed':count(p.Failed),'Transferred':bytes(p.Bytes),
       [isIP?'Unique services':'Unique visitors']:count(isIP?p.Services:p.Visitors),[isIP?'Unique endpoints':'Recently seen visitors']:count(isIP?p.Endpoints:p.Active)}),
-    activeFilters(),isIP&&firewallContext(value,true),
+    activeFilters(),panel('Investigation filters',filters([],{[key]:value})),isIP&&firewallContext(value,true),
     !isIP&&div('controls',go('Service analytics','analytics',{...requestContext(),section:'activity'}),
       go('Observed visitors with Cloudflare blocks','visitors',{...requestContext(),firewall:'blocked'})),
     panel('Activity',facts({'First seen':time(p.First),'Last seen':time(p.Last),
@@ -384,13 +389,13 @@ async function directory(kind){
 
 async function security(){
   if(state.id){
-    const e=await data('event',{id:state.id}), evidence=await data('requests',{id:e.Evidence,limit:1}), status=node('p',{role:'status'});
+    const e=await data('event',{id:state.id,exclude:state.exclude}), evidence=await data('requests',{id:e.Evidence,exclude:state.exclude,limit:1}), status=node('p',{role:'status'});
     const ack=btn(e.Acknowledged?'Reopen':'Acknowledge',async()=>{
       ack.disabled=true;
       try{await data('ack',{},'POST',{ID:e.ID,Acknowledged:!e.Acknowledged});e.Acknowledged=!e.Acknowledged;ack.textContent=e.Acknowledged?'Reopen':'Acknowledge';status.textContent='Updated.';}
       catch(err){status.textContent=err.message;}finally{ack.disabled=false;}
     });
-    mount(link('‹ Security',url('security',{...requestContext(),ip:e.IP,service:e.Service})),heading(e.Rule,e.Explanation,ack),status,
+    mount(link('‹ Security',url('security',{...requestContext(),ip:e.IP,service:e.Service})),heading(e.Rule,e.Explanation,ack),status,activeFilters(),filters([],{id:state.id}),
       panel('Observation',facts({'Visitor':visitor(e.IP),'Service':service(e.Service),'Severity':['','Low','Medium','High'][e.Severity],
         'Detected':time(e.DetectedAt),'First seen':time(e.First),'Last seen':time(e.Last),'Occurrences':count(e.Occurrences)})),
       firewallContext(e.IP,true),
@@ -413,7 +418,7 @@ function bind(form,action,message){
 async function watchlist(){
   if(state.watch||state.matches){
     const {matches,...args}=state,result=await data('matches',args);
-    mount(link('‹ Watchlist',url('watchlist')),heading('Watchlist matches','Requests matched during ingestion.'),requestTable(result.items),page(result.more));return;
+    mount(link('‹ Watchlist',url('watchlist')),heading('Watchlist matches','Requests matched during ingestion.'),activeFilters(),filters([],{watch:state.watch,matches:state.matches}),requestTable(result.items),page(result.more));return;
   }
   const entries=await data('watchlist'),current=entries.find(w=>w.ID===Number(state.edit)),status=node('p',{role:'status'});
   const f=node('form',{},div('fields',
@@ -561,25 +566,104 @@ async function settingsView(){
   await updateWebhooks();
   if(location.hash==='#webhooks')webhookRoot.scrollIntoView();
 }
-const firewallStates={blocked:'Cloudflare block confirmed',no_matching_block:'No matching Cloudflare IP Access Rule',unknown:'Cloudflare status unavailable',unconfigured:'Cloudflare is not configured'};
+const firewallStates={excluded:'This visitor is excluded by the current filters.',blocked:'Cloudflare block confirmed',no_matching_block:'No matching Cloudflare IP Access Rule',unknown:'Cloudflare status unavailable',unconfigured:'Cloudflare is not configured'};
 const scopeLabel=s=>(s.Kind==='zones'?'Zone · ':'Account · ')+(s.Name||s.ID);
 const scopeFields=scopes=>scopes.map(s=>[s.Kind+'/'+s.ID,scopeLabel(s)]);
 const selectedScope=value=>{const [Kind,Scope]=String(value||'').split('/');return {Kind,Scope:Scope||''};};
-const blockDurations=[[3600,'1 hour'],[86400,'24 hours'],[604800,'7 days'],[2592000,'30 days'],['custom','Custom'],[0,'Permanent']];
-function firewallForm(scopes,ip=''){
-  const f=node('form',{},div('fields',field('Target','IP or CIDR',ip),field('Scope','Cloudflare scope','', 'text',scopeFields(scopes)),
-    field('Reason','Block reason'),field('Duration','Duration',3600,'text',blockDurations),field('Minutes','Custom duration in minutes','','number')),submit('Block'));
-  const duration=f.elements.Duration, custom=f.elements.Minutes;
-  const showCustom=()=>{custom.closest('label').hidden=duration.value!=='custom';custom.required=duration.value==='custom';};
-  duration.onchange=showCustom;
-  showCustom();
-  bind(f,async v=>{
-    await data('firewall/blocks',{},'POST',{...selectedScope(v.get('Scope')),Target:v.get('Target'),Reason:v.get('Reason'),
-      Duration:v.get('Duration')==='custom'?Number(v.get('Minutes'))*60:Number(v.get('Duration'))});
-    window.location.assign(url('firewall',{search:v.get('Target')}));
-  },'Block accepted.');
+const blockDurations=[[0,'Permanent'],[3600,'1 hour'],[86400,'24 hours'],[604800,'7 days'],[2592000,'30 days'],['custom','Custom']];
+function blockOptions(){
+  const scopeBox=div('fields');
+  const duration=field('Duration','Duration',0,'text',blockDurations);
+  const minutes=field('Minutes','Custom duration in minutes','','number');
+  const custom=minutes.querySelector('input');
+  custom.min=1;custom.max=525600;
+  function toggle(){
+    minutes.hidden=duration.querySelector('select').value!=='custom';
+    custom.required=!minutes.hidden;
+  }
+  duration.querySelector('select').onchange=toggle;toggle();
+  const details=node('details',{},node('summary',{},'Block options'),
+    scopeBox,div('fields',duration,minutes,field('Reason','Reason (optional)')));
+  function setScope(scopes,defaultScope){
+    if(scopeBox.firstChild||scopes.length<=1)return;
+    scopeBox.append(field('Scope','Cloudflare scope',defaultScope,'text',
+      [['','Choose a scope'],...scopeFields(scopes)]));
+  }
+  return {details,setScope,focus:()=>scopeBox.querySelector('select')?.focus()};
+}
+let blockSettings;
+function blockConfig(){
+  blockSettings??=data('firewall/health').catch(e=>{blockSettings=null;throw e;});
+  return blockSettings;
+}
+function firewallForm(ip='', configuration=null, refresh=null, fixedTarget=false){
+  const button=submit('Block');
+  if(fixedTarget)button.setAttribute('aria-label','Block '+ip);
+  const options=blockOptions();
+  const target=field('Target','IP or CIDR',ip);
+  target.querySelector('input').required=true;
+  const f=node('form',{class:fixedTarget?'inline-block':''},!fixedTarget&&target,button,options.details);
+  const configure=async()=>{
+    const config=configuration||await blockConfig();
+    if(!config.Configured)throw Error('Configure Cloudflare and a managed scope in Settings.');
+    const available=config.Scopes||[];
+    const defaultScope=config.DefaultBlockScope||(available.length===1?available[0].Kind+'/'+available[0].ID:'');
+    options.setScope(available,defaultScope);
+    return defaultScope;
+  };
+  options.details.addEventListener('toggle',async()=>{
+    if(!options.details.open)return;
+    try{await configure();}catch(e){f.querySelector('[role=status]').textContent=e.message;}
+  });
+  bind(f,async values=>{
+    const defaultScope=await configure();
+    const chosen=f.elements.Scope?.value??defaultScope;
+    if(!chosen){
+      options.details.open=true;options.focus();
+      throw Error('Choose a managed scope for this block.');
+    }
+    const Target=fixedTarget?ip:values.get('Target').trim();
+    const Duration=values.get('Duration')==='custom'?Number(values.get('Minutes'))*60:Number(values.get('Duration'));
+    await data('firewall/blocks',{},'POST',{...selectedScope(chosen),Target,Duration,Reason:values.get('Reason').trim()});
+    if(refresh)await refresh(Target);
+    else {
+      button.replaceWith(node('span',{class:'state'},'Blocked'));
+      options.details.replaceWith(firewallContext(Target,true,true));
+    }
+  },'Cloudflare block accepted.');
   return f;
 }
+function visitorCell(ip){
+  return div('visitor-cell',visitor(ip),firewallForm(ip,null,null,true));
+}
+function blockActions(block,status,refresh,update){
+  const details=node('details',{},node('summary',{},'Edit block'));
+  const mode=field('Mode','Expiration',block.Expires?'temporary':'permanent','text',[
+    ['permanent','Permanent'],['temporary','Temporary']]);
+  const date=field('Expires','Expiration (local time)',block.Expires?local(new Date(block.Expires*1000)):'','datetime-local');
+  const form=node('form',{},div('fields',field('Reason','Reason (optional)',block.Reason),mode,date),submit('Save block'));
+  const dateInput=date.querySelector('input');
+  function toggle(){
+    date.hidden=form.elements.Mode.value==='permanent';
+    dateInput.required=!date.hidden;
+  }
+  form.elements.Mode.onchange=toggle;toggle();
+  bind(form,async values=>{
+    const prior=block.Expires?local(new Date(block.Expires*1000)):'';
+    const chosen=values.get('Expires');
+    const expiration=values.get('Mode')==='permanent'?0:(chosen===prior?block.Expires:Math.floor(new Date(chosen).getTime()/1000));
+    if(!Number.isFinite(expiration))throw Error('Choose an expiration.');
+    const changed=await data('firewall/blocks',{},'PATCH',{
+      Kind:block.Scope.Kind,Scope:block.Scope.ID,ID:block.ID,Reason:values.get('Reason'),
+      Expires:expiration===block.Expires?undefined:expiration
+    });
+    Object.assign(block,changed);
+    update(block);
+  },'Block updated.');
+  details.append(form);
+  return div('block-actions',details,unblockButton(block,status,refresh));
+}
+
 function reputationPanel(ip){
   const status=node('p',{role:'status'}), result=div('');
   const display=r=>result.replaceChildren(r.Checked?facts({'Abuse confidence':r.AbuseConfidenceScore+'%','Reports':r.TotalReports,
@@ -592,20 +676,26 @@ function reputationPanel(ip){
   data('firewall/reputation',{ip}).then(display).catch(e=>{status.textContent=e.message;});
   return panel('IP reputation',result,lookup,status);
 }
-function firewallContext(ip,eager=false){
+function firewallContext(ip,eager=false,showBlock=true){
   const body=div('',hint('Loading firewall status…'));
   const details=node('details',{open:eager?'':null},node('summary',{},'Cloudflare Firewall'),body);
   const load=async()=>{
     try{
-      const r=await data('firewall/status',{ip}),status=node('p',{role:'status'});
+      const r=await data('firewall/status',{ip,exclude:state.exclude}),status=node('p',{role:'status'});
       const trust=btn('Add to trusted IPs',async()=>{
         trust.disabled=true;
         try{await data('firewall/trusted',{},'POST',{Target:ip,Reason:'Added from visitor investigation'});status.textContent='Trusted IP added.';}
         catch(e){status.textContent=e.message;}finally{trust.disabled=false;}
       });
-      body.replaceChildren(hint(firewallStates[r.State]),r.Configured&&div('controls',go('View firewall details','firewall',{ip}),trust),status,
-        r.Items?.map(b=>div('controls',node('span',{},b.Target+' · '+scopeLabel(b.Scope)),b.Origin!=='external'&&unblockButton(b,status,load))),
-        r.Configured&&r.State!=='blocked'&&firewallForm(r.Scopes,ip),eager&&r.ReputationConfigured&&reputationPanel(ip));
+      const blocks=(r.Items||[]).map(b=>{
+        const summary=node('p');
+        const display=rule=>summary.textContent=rule.Target+' · '+scopeLabel(rule.Scope)+' · '+(rule.Expires?time(rule.Expires):'Permanent')+(rule.Reason?' · '+rule.Reason:'');
+        display(b);
+        return div('',summary,b.Origin!=='external'&&blockActions(b,status,load,display));
+      });
+      body.replaceChildren(div('',hint(firewallStates[r.State]),r.Configured&&div('controls',go('View firewall details','firewall',{ip}),trust),status,blocks,
+        showBlock&&r.Configured&&!['blocked','excluded'].includes(r.State)&&firewallForm(ip,r,async()=>{await load();body.prepend(node('p',{role:'status'},'Cloudflare block accepted.'));},true),
+        eager&&r.ReputationConfigured&&reputationPanel(ip)));
     }catch(e){body.replaceChildren(hint(e.message));}
   };
   details.addEventListener('toggle',()=>{if(details.open&&!details.dataset.loaded){details.dataset.loaded='1';load();}});
@@ -633,8 +723,14 @@ function cloudflareSettings(){
   const section=panel('Cloudflare Firewall',hint('Loading integration settings…'));
   data('firewall/settings').then(settings=>{
     const cfg=settings.Config, discovered=new Map((cfg.Scopes||[]).map(s=>[s.Kind+'/'+s.ID,s]));
-    const scopesBox=div('fields'),status=node('p',{role:'status'});
-    const showScopes=keys=>scopesBox.replaceChildren(...[...discovered].map(([key,s])=>field(key,scopeLabel(s),keys.has(key),'checkbox')));
+    const scopesBox=div('fields'),defaultBox=div('fields'),status=node('p',{role:'status'});
+    const showDefault=(keys,selected)=>defaultBox.replaceChildren(field('DefaultBlockScope','Default scope for blocking',keys.has(selected)?selected:'','text',
+      [['','Choose when multiple scopes are managed'],...scopeFields([...discovered].filter(([key])=>keys.has(key)).map(([,scope])=>scope))]));
+    const showScopes=(keys,selected=cfg.DefaultBlockScope)=>{
+      scopesBox.replaceChildren(...[...discovered].map(([key,s])=>field(key,scopeLabel(s),keys.has(key),'checkbox')));
+      showDefault(keys,selected);
+    };
+    scopesBox.onchange=()=>showDefault(new Set([...scopesBox.querySelectorAll(':checked')].map(box=>box.name)),defaultBox.querySelector('select').value);
     showScopes(new Set(discovered.keys()));
     const discover=btn('Discover accounts and zones',async()=>{
       discover.disabled=true;
@@ -642,7 +738,7 @@ function cloudflareSettings(){
         const selected=new Set([...new FormData(form)].map(([key])=>key));
         const inventory=await data('firewall/discover',{},'POST',{Cloudflare:form.elements.Cloudflare.value});
         for(const s of inventory)discovered.set(s.Kind+'/'+s.ID,s);
-        showScopes(selected);
+        showScopes(selected,form.elements.DefaultBlockScope.value);
         status.textContent=inventory.length?inventory.length+' accessible accounts and zones found.':'No accessible accounts or zones returned.';
       }catch(e){status.textContent=e.message;}finally{discover.disabled=false;}
     });
@@ -651,13 +747,13 @@ function cloudflareSettings(){
       div('fields',field('Cloudflare',settings.CloudflareConfigured?'Replace Cloudflare API token':'Cloudflare API token','','password'),
         field('AbuseIPDB',settings.AbuseIPDBConfigured?'Replace AbuseIPDB key':'AbuseIPDB API key','','password'),
         field('ClearCloudflare','Remove Cloudflare token',false,'checkbox'),field('ClearAbuseIPDB','Remove AbuseIPDB key',false,'checkbox')),
-      div('controls',discover),status,node('fieldset',{},node('legend',{},'Managed accounts and zones'),scopesBox),
+      div('controls',discover),status,node('fieldset',{},node('legend',{},'Managed accounts and zones'),scopesBox,defaultBox),
       div('fields',field('SyncSeconds','Sync interval in seconds',cfg.SyncSeconds,'number'),field('ReputationHours','Reputation cache hours',cfg.ReputationHours,'number'),
         field('ReputationDaily','Maximum AbuseIPDB lookups per day',cfg.ReputationDaily,'number'),
         field('AutoReputation','Look up suspicious visitor IPs',cfg.AutoReputation,'checkbox'),field('SecurityActivity','Enable Cloudflare Security Events',cfg.SecurityActivity,'checkbox'),
         field('Automation','Enable automation evaluation',cfg.Automation,'checkbox')),submit('Save firewall settings'));
     bind(form,async v=>{
-      const Config={...cfg,Scopes:[...discovered].filter(([key])=>v.has(key)).map(([,s])=>s)};
+      const Config={...cfg,DefaultBlockScope:v.get('DefaultBlockScope'),Scopes:[...discovered].filter(([key])=>v.has(key)).map(([,s])=>s)};
       for(const key of ['SyncSeconds','ReputationHours','ReputationDaily'])Config[key]=Number(v.get(key));
       for(const key of ['AutoReputation','SecurityActivity','Automation'])Config[key]=v.has(key);
       await data('firewall/settings',{},'POST',{Config,Cloudflare:v.get('Cloudflare'),AbuseIPDB:v.get('AbuseIPDB'),ClearCloudflare:v.has('ClearCloudflare'),ClearAbuseIPDB:v.has('ClearAbuseIPDB')});
@@ -740,24 +836,24 @@ async function firewallPage(){
       div('controls',result.Automation&&emergency,!result.Automation&&result.Configured&&cleanup)),automationPanel(await data('firewall/rules'),scopes));return;
   }
   if(tab==='audit'||tab==='executions'){
-    const r=await data('firewall/'+tab,{offset:state.offset});
-    mount(...top,panel(tab==='audit'?'Firewall audit history':'Automation execution history',
+    const r=await data('firewall/'+tab,{offset:state.offset,exclude:state.exclude});
+    mount(...top,panel(tab==='audit'?'Firewall audit history':'Automation execution history',activeFilters(),filters([],{tab}),
       table('Firewall history',['Time','Actor','Action','Target','Scope','Reason','Result'],
         r.Items.map(e=>[time(e.Time),e.Actor,e.Action,e.Target||'—',e.Scope||'—',e.Reason||'—',e.Result])),firewallPagination(r.More)));return;
   }
   if(tab==='activity'){
     const zones=scopes.filter(s=>s.Kind==='zones'), selector=field('Zone','Managed zone',state.scope,'text',zones.map(s=>[s.ID,scopeLabel(s)])),output=div('');
     const button=act('Load past hour',async()=>{
-      const r=await data('firewall/activity',{scope:selector.querySelector('select').value});
+      const r=await data('firewall/activity',{scope:selector.querySelector('select').value,exclude:state.exclude});
       const scope=selector.querySelector('select').value;
       const items=(r.Events||[]).filter(e=>!state.action||state.action==='all'||e.action===state.action);
-      output.replaceChildren(r.CountError?hint(r.CountError):cards(Object.fromEntries((r.Counts||[]).map(c=>
+      output.replaceChildren(r.CountsFromRecentEvents?hint('Action counts use the recent matching events shown below.'):node('span'),r.CountError?hint(r.CountError):cards(Object.fromEntries((r.Counts||[]).map(c=>
         [c.dimensions.action,go(count(c.count),'firewall',{tab:'activity',scope,action:c.dimensions.action},'')]))),
         ...(state.action&&state.action!=='all'?[div('controls',node('span',{},'Action · '+state.action),go('Clear action','firewall',{tab:'activity',scope,action:'all'}))]:[]),
         table('Cloudflare upstream events',['Time','Action','Source','Visitor','Ray ID'],items.map(e=>[e.datetime,e.action,e.source,visitor(e.clientIP),e.rayName])));
     });
-    mount(...top,panel('Cloudflare upstream activity',hint('Sampled Cloudflare event counts and recent matching events. Nginx request counts are separate.'),zones.length?[selector,button,output]:hint('Select a managed zone in Settings.')));
-    if(state.action&&zones.some(zone=>zone.ID===state.scope))button.click();
+    mount(...top,panel('Cloudflare upstream activity',hint('Sampled Cloudflare event counts and recent matching events. Nginx request counts are separate.'),zones.length?[activeFilters(),filters([],{tab,scope:state.scope,action:state.action||'all'}),selector,button,output]:hint('Select a managed zone in Settings.')));
+    if(state.action&&zones.length)button.click();
     return;
   }
   const checked=new Set();
@@ -772,8 +868,12 @@ async function firewallPage(){
     await firewallPage();
     document.querySelector('#firewall-results').textContent='Unblocked '+done+' of '+items.length+'. '+failures.join(' · ');
   });
-  const bulkForm=node('form',{},div('fields',field('Targets','IPs or CIDRs, comma-separated'),field('Scope','Cloudflare scope','', 'text',scopeFields(scopes)),
-    field('Reason','Block reason'),field('Duration','Duration in seconds (0 = permanent)',3600,'number')),submit('Block targets'));
+  const bulkForm=node('form',{},div('fields',field('Targets','IPs or CIDRs, comma-separated'),
+    field('Scope','Cloudflare scope',result.DefaultBlockScope,'text',[['','Choose a scope'],...scopeFields(scopes)])),
+    node('details',{},node('summary',{},'Block options'),div('fields',field('Reason','Reason (optional)'),field('Duration','Duration in seconds (0 = permanent)',0,'number'))),
+    submit('Block targets'));
+  bulkForm.elements.Scope.required=true;
+  if(scopes.length===1)bulkForm.elements.Scope.value=scopeFields(scopes)[0][0];
   bulkForm.onsubmit=async e=>{
     e.preventDefault();const v=new FormData(bulkForm),targets=[...new Set(String(v.get('Targets')).split(',').map(t=>t.trim()).filter(Boolean))];
     const message=document.querySelector('#firewall-results');
@@ -789,20 +889,24 @@ async function firewallPage(){
     document.querySelector('#firewall-results').textContent='Blocked '+done+' of '+targets.length+'. '+failures.join(' · ');
   };
   const columns=['Select','Target','Scope','Origin','Reason','Country','Network','Created','Expires','Action'];
-  const rows=(items,active)=>items.map(b=>[
+  const rows=(items,active)=>items.map(b=>{
+    const reason=node('span'), expiry=node('span');
+    const display=rule=>{reason.textContent=rule.Reason||'—';expiry.textContent=rule.Expires?time(rule.Expires):'Permanent';};
+    display(b);
+    return [
     active&&b.Origin!=='external'?(()=>{const box=node('input',{type:'checkbox','aria-label':'Select '+b.Target+' '+scopeLabel(b.Scope)});box.onchange=()=>{if(box.checked)checked.add(b.ID);else checked.delete(b.ID);};return box;})():'—',
-    b.Target.includes('/')?b.Target:go(b.Target,'firewall',{ip:b.Target}),scopeLabel(b.Scope),b.Origin,b.Reason||'—',b.Country||'—',
-    b.ASN?'AS'+b.ASN+' '+b.Provider:'—',b.Created||'—',b.Expires?time(b.Expires):'—',
-    active&&b.Origin!=='external'?unblockButton(b,status,firewallPage):'—'
-  ]);
+    b.Target.includes('/')?b.Target:go(b.Target,'firewall',{ip:b.Target}),scopeLabel(b.Scope),b.Origin,reason,b.Country||'—',
+    b.ASN?'AS'+b.ASN+' '+b.Provider:'—',b.Created||'—',expiry,
+    active&&b.Origin!=='external'?blockActions(b,status,firewallPage,display):'—'];
+  });
   mount(...top,node('p',{id:'firewall-results',role:'status'}),state.ip&&hint(firewallStates[result.State]),
-    panel('Active blocks',filters([['search','Search'],['origin','Origin',[['','Any'],['manual','Manual'],['automated','Automated'],['external','External']]],
+    panel('Active blocks',activeFilters(),filters([['search','Search'],['origin','Origin',[['','Any'],['manual','Manual'],['automated','Automated'],['external','External']]],
       ['scope','Scope',[['','All scopes'],...scopes.map(s=>[s.ID,scopeLabel(s)])]],['sort','Sort by',[['created','Newest'],['target','IP or CIDR']]]],state.ip?{ip:state.ip}:{}),
       table('Active blocks',columns,rows(result.Items,true)),firewallPagination(result.More),result.Configured&&bulk),
     result.LastKnown.length&&panel('Last known rules',hint('Synchronization is pending or failed. These rules have unverified status.'),table('Unverified rules',columns,rows(result.LastKnown,false))),
-    result.Configured&&panel('Block an IP or CIDR',firewallForm(scopes,state.ip),node('details',{},node('summary',{},'Bulk block'),bulkForm)),
+    result.Configured&&panel('Block an IP or CIDR',firewallForm(state.ip,result,async()=>{await firewallPage();document.querySelector('#firewall-results').textContent='Cloudflare block accepted.';}),node('details',{},node('summary',{},'Bulk block'),bulkForm)),
     state.ip&&result.ReputationConfigured&&reputationPanel(state.ip));
 }
 
 const render={overview,analytics,requests,live,visitors:()=>directory('visitors'),services:()=>directory('services'),security,watchlist,firewall:firewallPage,settings:settingsView}[view];
-(render?render():Promise.reject(Error('Unknown page.'))).catch(e=>mount(heading(title,'The page could not load.'),node('p',{class:'error',role:'alert'},e.message),link('Retry',location.href,'button')));
+(render?render():Promise.reject(Error('Unknown page.'))).catch(e=>mount(heading(title,'The page could not load.'),node('p',{class:'error',role:'alert'},e.message),state.exclude&&go('Remove IP exclusions',view,{...state,exclude:null}),link('Retry',location.href,'button')));

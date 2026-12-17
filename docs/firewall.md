@@ -6,7 +6,7 @@ Firewall shows applicable IP and CIDR blocks exposed by the selected endpoints, 
 
 ## Portainer and credentials
 
-1. Back up the Traffic Monitor data volume and record the running image digest. Use a verified 0.2.0 image by setting `GOACCESS_IMAGE` in Portainer. The Compose default still points to the published 0.1.0 image. For a checkout-based validation image, build it with `docker build -t traffic-monitor:0.2.0 .` and select that tag on the Portainer host.
+1. Back up the Traffic Monitor data volume and record the running image digest. Set `GOACCESS_IMAGE` in Portainer to a verified tag or digest. For a checkout-based validation image, build it with `docker build -t traffic-monitor:local .` and select that tag on the Portainer host.
 2. Enable dashboard authentication. Generate 32 random bytes as hex, for example with `openssl rand -hex 32`, and set `INVESTIGATION_FIREWALL_KEY` as a private stack variable. Preserve that key separately from the named volume during backup and restore. The database encrypts the provider credentials with AES-256-GCM. The encrypted credentials require the deployment key to decrypt after restart.
 3. Set `INVESTIGATION_FIREWALL_ADMIN_IPS` to administrator IPs and CIDRs separated by commas. The configured internal network ranges and the trusted IP allowlist also protect matching targets. Confirm that Nginx Proxy Manager records the end visitor’s IP from trusted Cloudflare proxies before enabling automation.
 4. Create a custom Cloudflare API token with resources restricted to the intended accounts and zones. Add **Account Settings Read** for account discovery and **Zone Read** for zone discovery. Grant **Account Firewall Access Rules Read** for inventory access, or **Account Firewall Access Rules Edit** (Write in the API reference) for creating and removing IP Access Rules. For upstream security events, add zone **Analytics Read** for the intended zones. The integration uses bearer tokens. [Cloudflare token creation](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) · [Permission names](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)
@@ -35,8 +35,9 @@ All paths below live under `/api/v1/firewall`. Grant the integration credential 
 | Method and path | Scope | Input and result |
 | --- | --- | --- |
 | GET `/blocks` | firewall:read | `search`, `scope`, `origin`, `sort=target`, `offset`. Returns confirmed `Items`, unverified `LastKnown`, and per-scope health. |
-| GET `/status` | firewall:read | `ip`. Checks individual addresses and containing ranges across the managed scopes. `State` is `blocked`, `no_matching_block`, `unknown`, or `unconfigured`. |
-| POST `/blocks` | firewall:write | `Kind` (`accounts` or `zones`), `Scope`, `Target`, `Reason`, `Duration` in seconds (zero for permanent). |
+| GET `/status` | firewall:read | `ip`. Checks individual addresses and containing ranges across the managed scopes. `State` is `blocked`, `no_matching_block`, `unknown`, `unconfigured`, or `excluded`. |
+| POST `/blocks` | firewall:write | `Target`, optional `Kind` and `Scope`, optional `Reason`, and optional `Duration` in seconds. Omitted duration is permanent. |
+| PATCH `/blocks` | firewall:write | `Kind`, `Scope`, `ID`, optional `Reason`, and optional `Expires` (Unix seconds or zero for permanent). |
 | DELETE `/blocks` | firewall:write | JSON with `Kind`, `Scope`, and the Cloudflare block `ID` from inventory. |
 | GET / POST `/reputation` | firewall:read / firewall:write | GET `ip` returns the cache. POST `{"Target":"8.8.8.8"}` requests a lookup when needed. |
 | GET / POST / DELETE `/trusted` | firewall:read / firewall:write | POST accepts `Target` and `Reason`. DELETE accepts `Target`. |
@@ -46,6 +47,16 @@ All paths below live under `/api/v1/firewall`. Grant the integration credential 
 | GET `/activity` | firewall:read | `scope` is a managed zone ID. Requires upstream activity to be enabled. |
 
 Settings, rule editing, manual synchronization, emergency disable and cleanup are operator actions. A busy worker or an upstream rate limit can return HTTP 429. Recheck health and audit history after an ambiguous mutation response before issuing another request. Firewall read results reflect the last complete successful synchronization in each healthy scope. External changes between synchronizations can affect actual enforcement.
+
+## Block and edit from an investigation
+
+Set **Default scope for blocking** in Settings when managing several scopes. A single managed scope is selected automatically. **Block** next to a visitor submits a permanent block in the default scope and shows the result where you clicked. If several scopes are managed and a default is absent, the control opens an inline scope selector. **Block options** also offers temporary durations and an optional reason.
+
+Use **Edit block** on GoAccess-managed rules to change or clear the reason, update the expiration, or make a temporary block permanent. GoAccess checks that the original Cloudflare rule is still active and owns its current marker. It then saves the reason and expiration together in SQLite. Cloudflare continues to enforce the original rule. Reasons and expiration are GoAccess metadata. External rules are read-only in these controls.
+
+A request to create a block with `POST /api/v1/firewall/blocks` may omit both scope fields to use the default or sole managed scope. Omitted duration defaults to permanent. To edit, send `PATCH /api/v1/firewall/blocks` with `Kind`, `Scope`, and `ID` using the existing `firewall:write` scope. Set `Reason` to an empty string to clear it. Set `Expires` to a future Unix timestamp in seconds or to zero for a permanent block. An omitted field keeps its current value.
+
+Firewall inventory, audit, and activity reads accept the same `exclude` parameter as traffic analytics. A CIDR rule is hidden if an exclusion covers its entire target. With exclusions applied, Cloudflare activity action counts are calculated from the returned recent matching sample.
 
 ## Webhooks
 
