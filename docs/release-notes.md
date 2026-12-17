@@ -1,5 +1,9 @@
 # Traffic Monitor release notes
 
+## 0.4.4
+
+- Use neutral slate surfaces and blue accents in both themes, with stronger contrast for text, controls, and keyboard focus.
+
 ## 0.4.3
 
 - Group navigation by operator task and provide a keyboard-accessible menu on phones.
