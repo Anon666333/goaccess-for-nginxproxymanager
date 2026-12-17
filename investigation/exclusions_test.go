@@ -156,6 +156,31 @@ func TestFirewallPermanentDefaultAndInPlaceEdit(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "8.8.8.8") {
 		t.Fatalf("audit exclusions failed %d %s", w.Code, w.Body)
 	}
+	account := firewallScope{Kind: "accounts", ID: strings.Repeat("3", 32)}
+	cfg.Scopes = append(cfg.Scopes, account)
+	cfg.DefaultBlockScope = ""
+	save()
+	for _, scope := range cfg.Scopes[1:] {
+		body := "[]"
+		if scope.Kind == "accounts" {
+			body = `[{"Target":"1.0.0.0/24"}]`
+		}
+		if _, err := f.db.writer.ExecContext(ctx, "INSERT OR REPLACE INTO firewall_snapshot VALUES(?,?,?,'',?)",
+			scope.Kind, scope.ID, time.Now().Unix(), body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w = operatorRequest(s, "GET", "firewall/status?ips=8.8.8.8,9.9.9.9,1.0.0.7,1.1.1.1&exclude=1.1.1.0/24", "")
+	var batch struct {
+		DefaultBlockScope string
+		States            map[string]string
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &batch) != nil ||
+		batch.DefaultBlockScope != "accounts/"+account.ID || batch.States["8.8.8.8"] != "blocked" ||
+		batch.States["9.9.9.9"] != "no_matching_block" || batch.States["1.0.0.7"] != "blocked" ||
+		batch.States["1.1.1.1"] != "excluded" {
+		t.Fatalf("unexpected batch status %d %s", w.Code, w.Body)
+	}
 }
 
 func TestCloudflareActivityExclusionsCountMatchingSample(t *testing.T) {

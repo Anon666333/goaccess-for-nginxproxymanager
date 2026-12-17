@@ -35,7 +35,7 @@ All paths below live under `/api/v1/firewall`. Grant the integration credential 
 | Method and path | Scope | Input and result |
 | --- | --- | --- |
 | GET `/blocks` | firewall:read | `search`, `scope`, `origin`, `sort=target`, `offset`. Returns confirmed `Items`, unverified `LastKnown`, and per-scope health. |
-| GET `/status` | firewall:read | `ip`. Checks individual addresses and containing ranges across the managed scopes. `State` is `blocked`, `no_matching_block`, `unknown`, `unconfigured`, or `excluded`. |
+| GET `/status` | firewall:read | `ip` checks an address and its containing ranges across managed scopes. `ips` checks up to 100 comma-separated addresses and returns a `States` map. Each state is `blocked`, `no_matching_block`, `unknown`, `unconfigured`, or `excluded`. |
 | POST `/blocks` | firewall:write | `Target`, optional `Kind` and `Scope`, optional `Reason`, and optional `Duration` in seconds. Omitted duration is permanent. |
 | PATCH `/blocks` | firewall:write | `Kind`, `Scope`, `ID`, optional `Reason`, and optional `Expires` (Unix seconds or zero for permanent). |
 | DELETE `/blocks` | firewall:write | JSON with `Kind`, `Scope`, and the Cloudflare block `ID` from inventory. |
@@ -50,11 +50,11 @@ Settings, rule editing, manual synchronization, emergency disable and cleanup ar
 
 ## Block and edit from an investigation
 
-Set **Default scope for blocking** in Settings when managing several scopes. A single managed scope is selected automatically. **Block** next to a visitor submits a permanent block in the default scope and shows the result where you clicked. If several scopes are managed and a default is absent, the control opens an inline scope selector. **Block options** also offers temporary durations and an optional reason.
+**Block** next to a visitor submits a permanent block and updates the visitor to **Blocked**. The action appears after GoAccess verifies that no matching block exists in the managed scopes. GoAccess uses the first managed account by default or the sole managed zone when there is one. **Default scope for blocking** in Settings overrides that choice. Use **Block options** to choose a different scope, set a temporary duration, or add a reason. If you manage several zones without an account or a saved default, choose the zone under **Block options**.
 
 Use **Edit block** on GoAccess-managed rules to change or clear the reason, update the expiration, or make a temporary block permanent. GoAccess checks that the original Cloudflare rule is still active and owns its current marker. It then saves the reason and expiration together in SQLite. Cloudflare continues to enforce the original rule. Reasons and expiration are GoAccess metadata. External rules are read-only in these controls.
 
-A request to create a block with `POST /api/v1/firewall/blocks` may omit both scope fields to use the default or sole managed scope. Omitted duration defaults to permanent. To edit, send `PATCH /api/v1/firewall/blocks` with `Kind`, `Scope`, and `ID` using the existing `firewall:write` scope. Set `Reason` to an empty string to clear it. Set `Expires` to a future Unix timestamp in seconds or to zero for a permanent block. An omitted field keeps its current value.
+A request to create a block with `POST /api/v1/firewall/blocks` may omit both scope fields to use the same default as the UI. Omitted duration defaults to permanent. To edit, send `PATCH /api/v1/firewall/blocks` with `Kind`, `Scope`, and `ID` using the existing `firewall:write` scope. Set `Reason` to an empty string to clear it. Set `Expires` to a future Unix timestamp in seconds or to zero for a permanent block. An omitted field keeps its current value.
 
 Firewall inventory, audit, and activity reads accept the same `exclude` parameter as traffic analytics. A CIDR rule is hidden if an exclusion covers its entire target. With exclusions applied, Cloudflare activity action counts are calculated from the returned recent matching sample.
 

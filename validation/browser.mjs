@@ -29,7 +29,7 @@ try{
   assert.equal(iconResponse.headers()['content-type'],'image/x-icon');
   assert.equal(createHash('sha256').update(await iconResponse.body()).digest('hex'),
     '1e1e5baa00e665d329890b9a1518ecb996abd3c78e4903b1ef47fa11b3379a54');
-  await visible(page.getByRole('heading',{name:'Requests over time'}));
+  await visible(page.getByRole('heading',{name:'Traffic over time'}));
   assert.equal(await page.locator('iframe').count(),0);
   const countryMap=page.getByRole('group',{name:'Traffic by country'});
   await visible(countryMap);
@@ -48,7 +48,11 @@ try{
   await page.goForward();
   await visible(page.getByRole('heading',{name:'Requests',exact:true}));
   await go('/investigate/');
-  await page.getByRole('list',{name:'Bandwidth over time'}).getByRole('link').first().click();
+  await page.getByRole('combobox',{name:'Metric',exact:true}).selectOption('Bytes');
+  const bucket=page.getByRole('list',{name:'Transferred over time'}).getByRole('link').first();
+  await bucket.focus();
+  assert.match(await page.locator('.trend-readout').textContent(),/transferred/);
+  await bucket.press('Enter');
   await visible(page.getByRole('heading',{name:'Analytics',exact:true}));
   assert.equal(new URL(page.url()).searchParams.get('section'),'activity');
   await go('/investigate/');
@@ -169,21 +173,25 @@ try{
 
   const zone={Kind:'zones',ID:'1'.repeat(32),Name:'Browser fixture zone'};
   const otherScope={Kind:'accounts',ID:'3'.repeat(32),Name:'Browser fixture account'};
-  const info={Configured:true,Scopes:[zone,otherScope],DefaultBlockScope:zone.Kind+'/'+zone.ID,Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false,SecurityActivity:true};
+  const info={Configured:true,Scopes:[zone,otherScope],DefaultBlockScope:otherScope.Kind+'/'+otherScope.ID,Health:[{Scope:zone,Checked:Math.floor(Date.now()/1000),Error:''}],LastKnown:[],More:false,SecurityActivity:true};
   const fixtureBlocks=[], fixturePosts=[];
   await page.route('**/api/v1/firewall/health',route=>route.fulfill({json:info}));
   await page.route('**/api/v1/firewall/status?*',route=>{
-    const ip=new URL(route.request().url()).searchParams.get('ip');
+    const params=new URL(route.request().url()).searchParams;
+    const ips=params.get('ips'), ip=params.get('ip');
+    const blockState=ip=>fixtureBlocks.some(b=>b.Target===ip)?'blocked':'no_matching_block';
+    if(ips)return route.fulfill({json:{...info,States:Object.fromEntries(ips.split(',').map(ip=>[ip,blockState(ip)]))}});
     const items=fixtureBlocks.filter(b=>b.Target===ip);
-    return route.fulfill({json:{...info,State:items.length?'blocked':'no_matching_block',Items:items}});
+    return route.fulfill({json:{...info,State:blockState(ip),Items:items}});
   });
   await page.route('**/api/v1/firewall/blocks*',async route=>{
     const request=route.request();
     if(request.method()==='POST'){
       const form=request.postDataJSON();
-      assert.equal(form.Scope,zone.ID);
+      const scope=info.Scopes.find(s=>s.Kind===form.Kind&&s.ID===form.Scope);
+      assert.ok(scope);
       fixturePosts.push(form);
-      fixtureBlocks.push({ID:String(fixturePosts.length).repeat(32),Target:form.Target,Origin:'manual',Scope:zone,Reason:form.Reason,Expires:0});
+      fixtureBlocks.push({ID:String(fixturePosts.length).repeat(32),Target:form.Target,Origin:'manual',Scope:scope,Reason:form.Reason,Expires:0});
       await route.fulfill({status:204});
     }else if(request.method()==='PATCH'){
       const form=request.postDataJSON();
@@ -205,32 +213,37 @@ try{
   await go('/investigate/requests?ip=8.8.8.8&exclude=192.168.56.0%2F24');
   const quickURL=page.url();
   await page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).first().click();
-  await visible(page.getByText('Cloudflare block accepted.',{exact:true}).first());
+  await visible(page.getByText('Blocked',{exact:true}).first());
+  assert.equal(await page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).count(),0);
+  assert.equal(await page.evaluate(()=>document.activeElement.textContent),'Blocked');
   assert.equal(page.url(),quickURL);
   assert.equal(fixturePosts[0].Duration,0);
+  assert.equal(fixturePosts[0].Scope,otherScope.ID);
   assert.equal(fixturePosts[0].Reason,'');
   await go('/investigate/visitors?exclude=192.168.56.0%2F24');
-  await visible(page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).first());
+  await visible(page.locator('[data-block-ip="8.8.8.8"]').getByText('Blocked',{exact:true}).first());
   await go('/investigate/security');
-  await visible(page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).first());
+  await visible(page.locator('[data-block-ip="8.8.8.8"]').getByText('Blocked',{exact:true}).first());
+  await go('/investigate/firewall?ip=8.8.8.8');
+  await visible(page.getByText('Cloudflare block confirmed',{exact:true}));
+  assert.equal(await page.getByRole('button',{name:'Block 8.8.8.8',exact:true}).count(),0);
 
-  info.DefaultBlockScope='';
   await go('/investigate/requests?ip=2001:db8::d&method=GET');
   const chooseURL=page.url();
-  const quick=page.locator('form.inline-block').first();
-  await quick.getByRole('button',{name:'Block 2001:db8::d',exact:true}).click();
-  await visible(quick.getByText('Choose a managed scope for this block.',{exact:true}));
+  const quick=page.locator('.inline-block').first();
+  await quick.getByText('Block options',{exact:true}).click();
   assert.equal(fixturePosts.length,1);
+  assert.equal(await quick.getByRole('combobox',{name:'Cloudflare scope',exact:true}).inputValue(),otherScope.Kind+'/'+otherScope.ID);
   await quick.getByRole('combobox',{name:'Cloudflare scope',exact:true}).selectOption(zone.Kind+'/'+zone.ID);
   await quick.getByRole('combobox',{name:'Duration',exact:true}).selectOption('3600');
   await quick.getByLabel('Reason (optional)',{exact:true}).fill('Second browser block');
   await quick.getByRole('button',{name:'Block 2001:db8::d',exact:true}).click();
-  await visible(quick.getByText('Cloudflare block accepted.',{exact:true}).first());
+  await visible(quick.getByText('Blocked',{exact:true}));
   assert.equal(page.url(),chooseURL);
   assert.equal(fixturePosts[1].Duration,3600);
+  assert.equal(fixturePosts[1].Scope,zone.ID);
   assert.equal(fixturePosts[1].Reason,'Second browser block');
   fixtureBlocks.pop();
-  info.DefaultBlockScope=zone.Kind+'/'+zone.ID;
 
   await go('/investigate/firewall?exclude=192.168.56.0%2F24');
   const editURL=page.url();
@@ -286,6 +299,7 @@ try{
   await visible(small.getByRole('group',{name:'Traffic by country'}));
   assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await small.getByLabel('Color by').selectOption('Visitors');
+  await visible(small.locator('.map-legend').getByText('1',{exact:true}));
   await small.getByRole('button',{name:'Zoom in',exact:true}).click();
   assert.notEqual(await small.getByRole('group',{name:'Traffic by country'}).getAttribute('viewBox'),'0 0 720 288');
   await small.getByRole('button',{name:'Reset map',exact:true}).click();

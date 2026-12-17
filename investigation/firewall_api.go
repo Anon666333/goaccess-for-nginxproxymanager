@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -102,14 +103,39 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		return map[string]any{"Config": cfg, "EncryptionReady": f.key != nil, "CloudflareConfigured": secrets.Cloudflare != "", "AbuseIPDBConfigured": secrets.AbuseIPDB != ""}, nil
 	case "firewall/health", "firewall/blocks", "firewall/status":
 		var prefixValue string
+		var targets map[string]netip.Addr
+		states := map[string]string{}
 		if route == "firewall/status" {
-			p, err := canonicalTarget(q.Get("ip"))
-			if err != nil || p.Bits() != p.Addr().BitLen() {
-				return nil, errors.New("Enter one IP address")
+			if ips, batch := q["ips"]; batch {
+				if len(ips) != 1 || q.Has("ip") {
+					return nil, errors.New("Use either ip or ips")
+				}
+				addresses := strings.Split(ips[0], ",")
+				if len(addresses) > 100 {
+					return nil, errors.New("Enter up to 100 IP addresses")
+				}
+				targets = make(map[string]netip.Addr, len(addresses))
+				for _, value := range addresses {
+					p, err := canonicalTarget(value)
+					switch {
+					case err != nil || p.Bits() != p.Addr().BitLen():
+						states[value] = "unknown"
+					case excludedTarget(exclusions, p.Addr().String()):
+						states[value] = "excluded"
+					default:
+						targets[value] = p.Addr()
+					}
+				}
+			} else {
+				p, err := canonicalTarget(q.Get("ip"))
+				if err != nil || p.Bits() != p.Addr().BitLen() {
+					return nil, errors.New("Enter one IP address")
+				}
+				prefixValue = p.Addr().String()
 			}
-			prefixValue = p.Addr().String()
 		}
 		targetExcluded := prefixValue != "" && excludedTarget(exclusions, prefixValue)
+		enabled := secrets.Cloudflare != "" && len(cfg.Scopes) > 0
 		health := []firewallHealth{}
 		all := []firewallBlock{}
 		lastKnown := []firewallBlock{}
@@ -130,6 +156,19 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 			}
 			for _, block := range blocks {
 				if excludedTarget(exclusions, block.Target) {
+					continue
+				}
+				if targets != nil {
+					if enabled && failure == "" {
+						if p, err := canonicalTarget(block.Target); err == nil {
+							for value, addr := range targets {
+								if p.Contains(addr) {
+									states[value] = "blocked"
+									delete(targets, value)
+								}
+							}
+						}
+					}
 					continue
 				}
 				if prefixValue != "" {
@@ -157,7 +196,6 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 				}
 			}
 		}
-		enabled := secrets.Cloudflare != "" && len(cfg.Scopes) > 0
 		state := "unconfigured"
 		if enabled {
 			state = "no_matching_block"
@@ -170,6 +208,12 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		}
 		if targetExcluded {
 			state = "excluded"
+		}
+		if targets != nil {
+			for value := range targets {
+				states[value] = state
+			}
+			return map[string]any{"States": states, "Scopes": cfg.Scopes, "DefaultBlockScope": defaultBlockScope(cfg)}, nil
 		}
 		sort.SliceStable(all, func(i, j int) bool {
 			if q.Get("sort") == "target" {

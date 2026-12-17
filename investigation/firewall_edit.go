@@ -14,6 +14,11 @@ func defaultBlockScope(cfg firewallConfig) string {
 	if cfg.DefaultBlockScope != "" {
 		return cfg.DefaultBlockScope
 	}
+	for _, scope := range cfg.Scopes {
+		if scope.Kind == "accounts" {
+			return scope.Kind + "/" + scope.ID
+		}
+	}
 	if len(cfg.Scopes) == 1 {
 		return cfg.Scopes[0].Kind + "/" + cfg.Scopes[0].ID
 	}

@@ -1,5 +1,10 @@
 # Traffic Monitor release notes
 
+## 0.4.2
+
+- Show confirmed Cloudflare blocks in visitor rows and default new blocks to a managed account.
+- Add a metric selector, labeled axes, and drill-downs to the traffic chart. Add a numeric legend, country totals, and pan controls to the map.
+
 ## 0.4.1
 
 - Restored the original GoAccess favicon in the native application. The icon comes from the bundled GoAccess 1.12 HTML generator.

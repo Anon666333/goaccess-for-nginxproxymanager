@@ -165,21 +165,82 @@ function population(r,dimension,group){
   if(dimension==='service')return url('services',ctx);
   return url(state.section==='activity'?'requests':'analytics',{...ctx,section:'activity'});
 }
-function trend(r,metric,heading){
+function trafficTrend(r){
   if(!r.Groups.timeline?.length)return null;
   const buckets=new Map(r.Groups.timeline.map(g=>[Number(g.Key),g]));
   const rows=[];
   for(let start=Math.floor(r.From/r.Interval)*r.Interval;start<=r.To;start+=r.Interval){
-    rows.push(buckets.get(start)||{Key:String(start),[metric]:0,empty:true});
+    rows.push(buckets.get(start)||{Key:String(start),Requests:0,Visitors:0,Bytes:0});
   }
-  const maximum=Math.max(1,...rows.map(g=>g[metric]));
-  const format=metric==='Bytes'?bytes:count;
-  return panel(heading,node('ul',{class:'trend', 'aria-label':heading},rows.map(g=>{
-    const caption=time(Math.max(r.From,Number(g.Key)))+' · '+format(g[metric]);
-    if(g.empty)return node('li',{'aria-hidden':'true'},node('span',{class:'trend-empty',title:caption}));
-    return node('li',{},node('a',{href:population(r,'timeline',g),title:caption,'aria-label':caption},
-      node('meter',{value:g[metric],max:maximum,'aria-hidden':'true'})));
-  })),div('trend-range',node('span',{},time(Math.max(r.From,Number(rows[0].Key)))),node('span',{},time(Math.min(r.To,Number(rows.at(-1).Key)+r.Interval-1)))));
+  const metrics=[['Requests','Requests'],['Visitors','Unique IPs'],['Bytes','Transferred']];
+  const selector=field('trend_metric','Metric','Requests','text',metrics);
+  const select=selector.querySelector('select');
+  const readout=node('p',{class:'trend-readout'}), output=div('');
+  const interval=({900:'15-minute intervals',3600:'Hourly',86400:'Daily',604800:'Weekly'})[r.Interval];
+  const tickDate=new Intl.DateTimeFormat(undefined,r.To-r.From<172800?
+    {weekday:'short',hour:'numeric',minute:'2-digit'}:{month:'short',day:'numeric'});
+  function draw(){
+    const metric=select.value,label=select.selectedOptions[0].textContent;
+    const format=metric==='Bytes'?bytes:count;
+    const peak=Math.max(...rows.map(g=>g[metric]));
+    const unit=metric==='Bytes'?(peak>=1048576?1048576:peak>=1024?1024:1):1;
+    const roughStep=Math.max(1,peak/(4*unit));
+    const order=10**Math.floor(Math.log10(roughStep));
+    const step=unit*order*[1,2,5,10].find(v=>v*order>=roughStep);
+    const ticks=Math.ceil(Math.max(peak,1)/step);
+    const max=ticks*step;
+    const x=i=>1000*(i+.5)/rows.length,y=g=>100*(1-g[metric]/max);
+    const points=rows.length===1?'0,'+y(rows[0])+' 1000,'+y(rows[0]):rows.map((g,i)=>x(i)+','+y(g)).join(' ');
+    const graph=svgNode('svg',{viewBox:'0 0 1000 100',preserveAspectRatio:'none','aria-hidden':'true',class:'trend-graph'});
+    graph.append(svgNode('polygon',{points:x(0)+',100 '+points+' '+x(rows.length-1)+',100',class:'trend-fill'}),
+      svgNode('polyline',{points,class:'trend-line'}));
+    const marker=svgNode('line',{y1:'0',y2:'100',class:'trend-marker',visibility:'hidden'});
+    graph.append(marker);
+    const unitLabel=metric==='Visitors'?'unique IPs':label.toLowerCase();
+    const describe=g=>time(Math.max(r.From,Number(g.Key)))+' · '+format(g[metric])+' '+unitLabel;
+    function inspect(i){
+      marker.setAttribute('visibility','visible');
+      marker.setAttribute('x1',x(i));
+      marker.setAttribute('x2',x(i));
+      readout.textContent=describe(rows[i]);
+    }
+    const reset=()=>{
+      marker.setAttribute('visibility','hidden');
+      readout.textContent=[interval,'Peak '+format(peak)].filter(Boolean).join(' · ');
+    };
+    const focusPoints=[];
+    const hits=node('ul',{class:'trend-hits','aria-label':label+' over time'},rows.map((g,i)=>{
+      const point=g.Requests?node('a',{href:population(r,'timeline',g),'aria-label':describe(g),tabindex:focusPoints.length?-1:0}):null;
+      if(point){
+        point.onfocus=()=>{
+          for(const other of focusPoints)other.tabIndex=other===point?0:-1;
+          inspect(i);
+        };
+        point.onblur=reset;
+        point.onkeydown=e=>{
+          const offset=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+          if(!offset)return;
+          e.preventDefault();
+          focusPoints[focusPoints.indexOf(point)+offset]?.focus();
+        };
+        focusPoints.push(point);
+      }
+      const hit=node('li',{'aria-hidden':point?null:'true'},point);
+      hit.onpointerenter=()=>inspect(i);
+      return hit;
+    }));
+    hits.onpointerleave=()=>{if(!hits.contains(document.activeElement))reset();};
+    const grid=Array.from({length:ticks+1},(_,i)=>div('trend-gridline',node('span',{},format(step*(ticks-i)))));
+    const plot=div('trend-plot',div('trend-grid',grid),graph,hits);
+    const dateAt=t=>tickDate.format(new Date(t*1000));
+    output.replaceChildren(plot,div('trend-range',node('span',{},dateAt(r.From)),
+      node('span',{},dateAt((r.From+r.To)/2)),node('span',{},dateAt(r.To))));
+    reset();
+  }
+  select.onchange=draw;
+  draw();
+  return node('section',{class:'traffic-trend'},
+    div('chart-header',div('',node('h2',{},'Traffic over time'),readout),selector),output);
 }
 function breakdown(r,key,items){
   if(!items?.length)return null;
@@ -203,45 +264,86 @@ async function worldMap(r){
   const groups=r.Groups.country;
   if(!groups?.length)return null;
   const available=new Map(groups.map(g=>[g.Key,g]));
-  const chart=svgNode('svg',{viewBox:'0 0 720 288',role:'group','aria-label':'Traffic by country'});
-  const selector=field('map_metric','Color by','Requests','text',[['Requests','Requests'],['Visitors','Unique visitors'],['Bytes','Transferred'],['EventGroups','Security event groups'],['Flagged','Flagged requests']]);
-  const detail=node('output',{class:'map-detail','aria-live':'polite'},'Select a country to explore its traffic.');
-  const map=panel('Traffic by country',hint('IP-based geolocation is approximate. Made with Natural Earth.'),
-    div('map-controls',selector,detail),div('map-frame',chart));
+  const chart=svgNode('svg',{viewBox:'0 0 720 288',role:'group','aria-label':'Traffic by country',tabindex:'0'});
+  const selector=field('map_metric','Color by','Requests','text',[['Requests','Requests'],['Visitors','Unique IPs'],['Bytes','Transferred'],['EventGroups','Security event groups'],['Flagged','Flagged requests']]);
+  const select=selector.querySelector('select');
+  const detail=node('p',{class:'map-detail'},'Select a country to explore its traffic.');
+  const legend=div('map-legend');
+  const frame=div('map-frame',chart);
+  const zoomIn=btn('Zoom in',()=>zoomBy(2)), zoomOut=btn('Zoom out',()=>zoomBy(.5));
+  const reset=btn('Reset map',()=>{x=0;y=0;zoom=1;display();});
+  const controls=div('controls',zoomIn,zoomOut,reset);
+  let x=0,y=0,zoom=1;
+  function display(){
+    const w=720/zoom,h=288/zoom;
+    x=Math.min(720-w,Math.max(0,x));y=Math.min(288-h,Math.max(0,y));
+    chart.setAttribute('viewBox',[x,y,w,h].join(' '));
+    frame.dataset.zoomed=String(zoom>1);
+    zoomIn.disabled=zoom===8;
+    zoomOut.disabled=reset.disabled=zoom===1;
+  }
+  function zoomBy(scale){
+    const next=Math.max(1,Math.min(8,zoom*scale));
+    x+=(720/zoom-720/next)/2;y+=(288/zoom-288/next)/2;zoom=next;display();
+  }
+  const map=node('section',{class:'traffic-map'},div('chart-header',
+    div('',node('h2',{},'Traffic by country'),detail),selector),frame,div('map-footer',legend,controls),
+    node('p',{class:'hint map-credit'},'Approximate IP geolocation · Natural Earth'));
   try{
     const response=await fetch(base+'world.json');
     if(!response.ok)throw Error('Map data unavailable');
     const features=await response.json(), visible=[];
-    for(const [code,name,shape] of features){
+    for(const [code,,shape] of features){
       const g=available.get(code), shapeEl=svgNode('path',{d:shape,class:'map-country'});
       if(!g){chart.append(shapeEl);continue;}
-      const caption=dimensionLabel('country',code)+' · '+count(g.Requests)+' requests · '+count(g.Visitors)+' visitors · '+bytes(g.Bytes)+' · '+count(g.EventGroups)+' security groups · '+count(g.Flagged)+' flagged requests';
-      const a=svgNode('a',{href:population(r,'country',g),'aria-label':caption});
-      const title=svgNode('title');title.textContent=caption;
-      shapeEl.append(title);a.append(shapeEl);chart.append(a);visible.push([g,shapeEl]);
-      for(const event of ['focus','pointerenter'])a.addEventListener(event,()=>detail.textContent=caption);
+      const a=svgNode('a',{href:population(r,'country',g)});
+      const title=svgNode('title');
+      shapeEl.append(title);a.append(shapeEl);chart.append(a);visible.push({g,shapeEl,a,title});
+      for(const event of ['focus','pointerenter'])a.addEventListener(event,()=>{detail.textContent=title.textContent;});
     }
-    const select=selector.querySelector('select');
     const color=()=>{
-      const key=select.value,max=Math.max(1,...groups.map(g=>g[key]));
-      for(const [g,shape] of visible)shape.setAttribute('data-intensity',g[key]?Math.max(1,Math.ceil(Math.sqrt(g[key]/max)*5)):0);
+      const key=select.value,label=key==='Visitors'?'unique IPs':select.selectedOptions[0].textContent.toLowerCase();
+      const format=key==='Bytes'?bytes:count;
+      const max=Math.max(0,...visible.map(({g})=>g[key]));
+      for(const {g,shapeEl,a,title} of visible){
+        shapeEl.dataset.level=g[key]?Math.ceil(g[key]/max*4):0;
+        title.textContent=dimensionLabel('country',g.Key)+' · '+format(g[key])+' '+label;
+        a.setAttribute('aria-label',title.textContent);
+      }
+      detail.textContent='Select a country to explore its traffic.';
+      const swatch=level=>node('span',{class:'map-swatch','data-level':level,'aria-hidden':'true'});
+      legend.replaceChildren(swatch(0),node('span',{},'0'),
+        max>0?div('map-ramp',[1,2,3,4].map(swatch)):node('span',{},'No mapped '+label),
+        max>0?node('span',{},format(max)):node('span'));
     };
     select.onchange=color;color();
-    let x=0,y=0,zoom=1;
-    const display=()=>{
-      const w=720/zoom,h=288/zoom;
-      x=Math.min(720-w,Math.max(0,x));y=Math.min(288-h,Math.max(0,y));
-      chart.setAttribute('viewBox',[x,y,w,h].join(' '));
+    let drag;
+    chart.onpointerdown=e=>{
+      if(zoom>1&&e.isPrimary&&e.button===0)drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:x,top:y,moved:false};
     };
-    const zoomBy=scale=>{
-      const next=Math.max(1,Math.min(8,zoom*scale));
-      x+=(720/zoom-720/next)/2;y+=(288/zoom-288/next)/2;zoom=next;display();
+    chart.onpointermove=e=>{
+      if(drag?.id!==e.pointerId)return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(!drag.moved&&Math.hypot(dx,dy)<5)return;
+      if(!drag.moved)chart.setPointerCapture(e.pointerId);
+      drag.moved=true;
+      const scale=720/(zoom*chart.clientWidth);
+      x=drag.left-dx*scale;y=drag.top-dy*scale;display();
     };
-    const pan=(a,b)=>{x+=a/zoom;y+=b/zoom;display();};
-    map.append(div('controls',btn('Zoom in',()=>zoomBy(2)),btn('Zoom out',()=>zoomBy(.5)),
-      btn('Pan west',()=>pan(-90,0)),btn('Pan east',()=>pan(90,0)),btn('Pan north',()=>pan(0,-50)),btn('Pan south',()=>pan(0,50)),
-      btn('Reset map',()=>{x=0;y=0;zoom=1;display();})));
-  }catch(e){chart.replaceWith(hint('The local map is unavailable. Use the Countries table to investigate.'));}
+    chart.onpointercancel=()=>{drag=null;};
+    chart.onpointerleave=()=>{if(!drag?.moved)drag=null;};
+    chart.onclick=e=>{if(drag?.moved&&e.detail){e.preventDefault();drag=null;}};
+    chart.onkeydown=e=>{
+      const move={ArrowLeft:[-90,0],ArrowRight:[90,0],ArrowUp:[0,-50],ArrowDown:[0,50]}[e.key];
+      if(!move||zoom===1)return;
+      e.preventDefault();
+      x+=move[0]/zoom;y+=move[1]/zoom;display();
+    };
+    display();
+  }catch(e){
+    frame.replaceWith(hint('The local map is unavailable. Use the country table to investigate.'));
+    selector.remove();controls.remove();detail.remove();legend.remove();
+  }
   return map;
 }
 function analyticsFilters(){
@@ -270,7 +372,7 @@ async function overview(){
     go('Explore requests','requests',ctx,'button primary')),activeFilters(),analyticsFilters(),reportStats(r),
     bandwidthCoverage(r),comparison&&hint(comparison),hint('Recently observed IPs used the last '+r.ActiveMinutes+' minutes. This is an activity estimate.'),
     r.Totals.Requests===0&&panel('Traffic history',hint('No retained requests in this period. Choose another date range or check ingestion in Settings.')),
-    div('columns',trend(r,'Requests','Requests over time'),trend(r,'Bytes','Bandwidth over time')),
+    trafficTrend(r),
     div('columns',breakdown(r,'service',r.Groups.service),breakdown(r,'status',r.Groups.status)),
     await worldMap(r),breakdown(r,'country',r.Groups.country),
     div('columns',panel('Recent security indicators',events(security.items),go('Open Security','security',ctx)),
@@ -292,8 +394,8 @@ async function analytics(){
       .map(([key,label])=>node('a',{href:url('analytics',{...ctx,section:key}),class:'button','aria-current':section===key&&!state.dimension?'page':null},label))),
     analyticsFilters(),reportStats(r),
     section==='activity'&&div('controls',go('Visitors','visitors',ctx),go('Services','services',ctx),go('Security evidence','security',ctx),go('Blocked visitors','visitors',{...ctx,firewall:'blocked'}),go('Firewall','firewall',{})),
+    trafficTrend(r),
     section==='audience'&&!state.dimension&&await worldMap(r),
-    div('columns',trend(r,'Requests','Requests over time'),trend(r,section==='audience'?'Visitors':'Bytes',section==='audience'?'Unique IPs over time':'Bandwidth over time')),
     observations?.items?.length&&panel('Security evidence in this selection',events(observations.items),go('All security evidence','security',ctx)),
     bandwidthCoverage(r),div('columns',groups.map(([key,items])=>breakdown(r,key,items))),state.dimension&&state.dimension!=='timeline'&&page(r.More),
     !groups.length&&!r.Groups.timeline?.length&&panel('No observations',hint(section==='acquisition'?
@@ -411,8 +513,10 @@ async function security(){
 function bind(form,action,message){
   const status=node('p',{role:'status',class:'hint'});form.append(status);
   form.onsubmit=async(e)=>{
-    e.preventDefault();const button=form.querySelector('button[type=submit]');button.disabled=true;
-    try{await action(new FormData(form));status.textContent=message;}catch(err){status.textContent=err.message;}finally{button.disabled=false;}
+    e.preventDefault();const button=form.querySelector('button[type=submit]');
+    const hadFocus=form.contains(document.activeElement);
+    button.disabled=true;
+    try{await action(new FormData(form),hadFocus);status.textContent=message;}catch(err){status.textContent=err.message;}finally{button.disabled=false;}
   };
 }
 async function watchlist(){
@@ -571,8 +675,10 @@ const scopeLabel=s=>(s.Kind==='zones'?'Zone · ':'Account · ')+(s.Name||s.ID);
 const scopeFields=scopes=>scopes.map(s=>[s.Kind+'/'+s.ID,scopeLabel(s)]);
 const selectedScope=value=>{const [Kind,Scope]=String(value||'').split('/');return {Kind,Scope:Scope||''};};
 const blockDurations=[[0,'Permanent'],[3600,'1 hour'],[86400,'24 hours'],[604800,'7 days'],[2592000,'30 days'],['custom','Custom']];
-function blockOptions(){
-  const scopeBox=div('fields');
+function blockOptions(config){
+  const scopes=config.Scopes||[];
+  const scope=scopes.length>1?field('Scope','Cloudflare scope',config.DefaultBlockScope,'text',
+    [...(config.DefaultBlockScope?[]:[['','Choose a scope']]),...scopeFields(scopes)]):null;
   const duration=field('Duration','Duration',0,'text',blockDurations);
   const minutes=field('Minutes','Custom duration in minutes','','number');
   const custom=minutes.querySelector('input');
@@ -582,59 +688,78 @@ function blockOptions(){
     custom.required=!minutes.hidden;
   }
   duration.querySelector('select').onchange=toggle;toggle();
-  const details=node('details',{},node('summary',{},'Block options'),
-    scopeBox,div('fields',duration,minutes,field('Reason','Reason (optional)')));
-  function setScope(scopes,defaultScope){
-    if(scopeBox.firstChild||scopes.length<=1)return;
-    scopeBox.append(field('Scope','Cloudflare scope',defaultScope,'text',
-      [['','Choose a scope'],...scopeFields(scopes)]));
-  }
-  return {details,setScope,focus:()=>scopeBox.querySelector('select')?.focus()};
+  return node('details',{class:'block-options'},node('summary',{},'Block options'),
+    div('fields',scope,duration,minutes,field('Reason','Reason (optional)')));
 }
-let blockSettings;
-function blockConfig(){
-  blockSettings??=data('firewall/health').catch(e=>{blockSettings=null;throw e;});
-  return blockSettings;
-}
-function firewallForm(ip='', configuration=null, refresh=null, fixedTarget=false){
+function firewallForm(config,ip='',refresh=null,fixedTarget=false){
   const button=submit('Block');
   if(fixedTarget)button.setAttribute('aria-label','Block '+ip);
-  const options=blockOptions();
+  const options=blockOptions(config);
   const target=field('Target','IP or CIDR',ip);
   target.querySelector('input').required=true;
-  const f=node('form',{class:fixedTarget?'inline-block':''},!fixedTarget&&target,button,options.details);
-  const configure=async()=>{
-    const config=configuration||await blockConfig();
-    if(!config.Configured)throw Error('Configure Cloudflare and a managed scope in Settings.');
-    const available=config.Scopes||[];
-    const defaultScope=config.DefaultBlockScope||(available.length===1?available[0].Kind+'/'+available[0].ID:'');
-    options.setScope(available,defaultScope);
-    return defaultScope;
-  };
-  options.details.addEventListener('toggle',async()=>{
-    if(!options.details.open)return;
-    try{await configure();}catch(e){f.querySelector('[role=status]').textContent=e.message;}
-  });
-  bind(f,async values=>{
-    const defaultScope=await configure();
-    const chosen=f.elements.Scope?.value??defaultScope;
+  const f=node('form',{class:'block-form'},!fixedTarget&&target,div('block-tools',button,options));
+  bind(f,async (values,hadFocus)=>{
+    const chosen=values.get('Scope')??config.DefaultBlockScope;
     if(!chosen){
-      options.details.open=true;options.focus();
+      options.open=true;
+      f.elements.Scope?.focus();
       throw Error('Choose a managed scope for this block.');
     }
     const Target=fixedTarget?ip:values.get('Target').trim();
     const Duration=values.get('Duration')==='custom'?Number(values.get('Minutes'))*60:Number(values.get('Duration'));
     await data('firewall/blocks',{},'POST',{...selectedScope(chosen),Target,Duration,Reason:values.get('Reason').trim()});
+    showBlockedRows(Target,hadFocus?f.closest('[data-block-ip]'):null);
     if(refresh)await refresh(Target);
-    else {
-      button.replaceWith(node('span',{class:'state'},'Blocked'));
-      options.details.replaceWith(firewallContext(Target,true,true));
-    }
   },'Cloudflare block accepted.');
   return f;
 }
+const pendingVisitors=new Set();
+let loadingVisitors=false;
+function blockedBadge(){return node('span',{class:'block-badge',role:'status',tabindex:'-1'},'Blocked');}
+function showBlockedRows(ip,focusedSlot){
+  for(const slot of document.querySelectorAll('[data-block-ip="'+CSS.escape(ip)+'"]')){
+    const restoreFocus=slot===focusedSlot&&(document.activeElement===document.body||slot.contains(document.activeElement));
+    const badge=blockedBadge();
+    slot.replaceChildren(badge);
+    if(restoreFocus)badge.focus();
+  }
+}
+async function loadVisitorBlocks(){
+  loadingVisitors=true;
+  while(pendingVisitors.size){
+    const slots=[...pendingVisitors].filter(slot=>slot.isConnected);
+    pendingVisitors.clear();
+    const groups=new Map();
+    for(const slot of slots){
+      const ip=slot.dataset.blockIp;
+      if(!groups.has(ip))groups.set(ip,[]);
+      groups.get(ip).push(slot);
+    }
+    const ips=[...groups.keys()];
+    for(let start=0;start<ips.length;start+=100){
+      const batch=ips.slice(start,start+100);
+      const result=await data('firewall/status',{ips:batch.join(','),exclude:state.exclude}).catch(()=>null);
+      for(const ip of batch){
+        for(const slot of groups.get(ip)){
+          if(!slot.isConnected||slot.firstChild)continue;
+          const status=result?.States?.[ip]||'unknown';
+          if(status==='blocked')slot.replaceChildren(blockedBadge());
+          if(status==='no_matching_block')slot.replaceChildren(firewallForm(result,ip,null,true));
+          if(status==='unknown')slot.replaceChildren(link('Status unavailable',url('visitors',{...requestContext(),ip}),'block-status'));
+        }
+      }
+    }
+  }
+  loadingVisitors=false;
+}
 function visitorCell(ip){
-  return div('visitor-cell',visitor(ip),firewallForm(ip,null,null,true));
+  const slot=node('div',{class:'inline-block','data-block-ip':ip});
+  pendingVisitors.add(slot);
+  if(!loadingVisitors){
+    loadingVisitors=true;
+    queueMicrotask(loadVisitorBlocks);
+  }
+  return div('visitor-cell',visitor(ip),slot);
 }
 function blockActions(block,status,refresh,update){
   const details=node('details',{},node('summary',{},'Edit block'));
@@ -694,7 +819,7 @@ function firewallContext(ip,eager=false,showBlock=true){
         return div('',summary,b.Origin!=='external'&&blockActions(b,status,load,display));
       });
       body.replaceChildren(div('',hint(firewallStates[r.State]),r.Configured&&div('controls',go('View firewall details','firewall',{ip}),trust),status,blocks,
-        showBlock&&r.Configured&&!['blocked','excluded'].includes(r.State)&&firewallForm(ip,r,async()=>{await load();body.prepend(node('p',{role:'status'},'Cloudflare block accepted.'));},true),
+        showBlock&&r.State==='no_matching_block'&&firewallForm(r,ip,async()=>{await load();body.prepend(node('p',{role:'status',tabindex:'-1'},'Cloudflare block accepted.'));body.firstChild.focus();},true),
         eager&&r.ReputationConfigured&&reputationPanel(ip)));
     }catch(e){body.replaceChildren(hint(e.message));}
   };
@@ -725,7 +850,7 @@ function cloudflareSettings(){
     const cfg=settings.Config, discovered=new Map((cfg.Scopes||[]).map(s=>[s.Kind+'/'+s.ID,s]));
     const scopesBox=div('fields'),defaultBox=div('fields'),status=node('p',{role:'status'});
     const showDefault=(keys,selected)=>defaultBox.replaceChildren(field('DefaultBlockScope','Default scope for blocking',keys.has(selected)?selected:'','text',
-      [['','Choose when multiple scopes are managed'],...scopeFields([...discovered].filter(([key])=>keys.has(key)).map(([,scope])=>scope))]));
+      [['','Automatic (account preferred)'],...scopeFields([...discovered].filter(([key])=>keys.has(key)).map(([,scope])=>scope))]));
     const showScopes=(keys,selected=cfg.DefaultBlockScope)=>{
       scopesBox.replaceChildren(...[...discovered].map(([key,s])=>field(key,scopeLabel(s),keys.has(key),'checkbox')));
       showDefault(keys,selected);
@@ -868,21 +993,27 @@ async function firewallPage(){
     await firewallPage();
     document.querySelector('#firewall-results').textContent='Unblocked '+done+' of '+items.length+'. '+failures.join(' · ');
   });
-  const bulkForm=node('form',{},div('fields',field('Targets','IPs or CIDRs, comma-separated'),
-    field('Scope','Cloudflare scope',result.DefaultBlockScope,'text',[['','Choose a scope'],...scopeFields(scopes)])),
-    node('details',{},node('summary',{},'Block options'),div('fields',field('Reason','Reason (optional)'),field('Duration','Duration in seconds (0 = permanent)',0,'number'))),
-    submit('Block targets'));
-  bulkForm.elements.Scope.required=true;
-  if(scopes.length===1)bulkForm.elements.Scope.value=scopeFields(scopes)[0][0];
+  const bulkOptions=blockOptions(result);
+  const bulkForm=node('form',{class:'block-form'},field('Targets','IPs or CIDRs, comma-separated'),
+    div('block-tools',submit('Block targets'),bulkOptions));
   bulkForm.onsubmit=async e=>{
     e.preventDefault();const v=new FormData(bulkForm),targets=[...new Set(String(v.get('Targets')).split(',').map(t=>t.trim()).filter(Boolean))];
     const message=document.querySelector('#firewall-results');
     if(!targets.length||targets.length>20){message.textContent='Enter 1 to 20 targets.';return;}
-    if(!confirm('Block '+targets.length+' targets in the selected Cloudflare scope?'))return;
+    const chosen=v.get('Scope')??result.DefaultBlockScope;
+    if(!chosen){
+      bulkOptions.open=true;
+      bulkForm.elements.Scope?.focus();
+      message.textContent='Choose a managed scope for these blocks.';
+      return;
+    }
+    const scope=scopes.find(s=>s.Kind+'/'+s.ID===chosen);
+    if(!confirm('Block '+targets.length+' targets in '+scopeLabel(scope)+'?'))return;
+    const Duration=v.get('Duration')==='custom'?Number(v.get('Minutes'))*60:Number(v.get('Duration'));
     const button=bulkForm.querySelector('button');button.disabled=true;
     let done=0;const failures=[];
     for(const Target of targets){
-      try{await data('firewall/blocks',{},'POST',{...selectedScope(v.get('Scope')),Target,Reason:v.get('Reason'),Duration:Number(v.get('Duration'))});done++;}
+      try{await data('firewall/blocks',{},'POST',{...selectedScope(chosen),Target,Reason:v.get('Reason').trim(),Duration});done++;}
       catch(err){failures.push(Target+': '+err.message);}
     }
     await firewallPage();
@@ -899,12 +1030,22 @@ async function firewallPage(){
     b.ASN?'AS'+b.ASN+' '+b.Provider:'—',b.Created||'—',expiry,
     active&&b.Origin!=='external'?blockActions(b,status,firewallPage,display):'—'];
   });
-  mount(...top,node('p',{id:'firewall-results',role:'status'}),state.ip&&hint(firewallStates[result.State]),
+  const targetStatus=state.ip&&(state.search||state.scope||state.origin)?
+    await data('firewall/status',{ip:state.ip,exclude:state.exclude}):result;
+  const reportBlock=async()=>{
+    await firewallPage();
+    const feedback=document.querySelector('#firewall-results');
+    feedback.textContent='Cloudflare block accepted.';
+    feedback.focus();
+  };
+  mount(...top,node('p',{id:'firewall-results',role:'status',tabindex:'-1'}),state.ip&&hint(firewallStates[targetStatus.State]),
     panel('Active blocks',activeFilters(),filters([['search','Search'],['origin','Origin',[['','Any'],['manual','Manual'],['automated','Automated'],['external','External']]],
       ['scope','Scope',[['','All scopes'],...scopes.map(s=>[s.ID,scopeLabel(s)])]],['sort','Sort by',[['created','Newest'],['target','IP or CIDR']]]],state.ip?{ip:state.ip}:{}),
       table('Active blocks',columns,rows(result.Items,true)),firewallPagination(result.More),result.Configured&&bulk),
     result.LastKnown.length&&panel('Last known rules',hint('Synchronization is pending or failed. These rules have unverified status.'),table('Unverified rules',columns,rows(result.LastKnown,false))),
-    result.Configured&&panel('Block an IP or CIDR',firewallForm(state.ip,result,async()=>{await firewallPage();document.querySelector('#firewall-results').textContent='Cloudflare block accepted.';}),node('details',{},node('summary',{},'Bulk block'),bulkForm)),
+    result.Configured&&(!state.ip||targetStatus.State==='no_matching_block')&&panel(
+      state.ip?'Block '+state.ip:'Block an IP or CIDR',firewallForm(result,state.ip,reportBlock,Boolean(state.ip)),
+      !state.ip&&node('details',{class:'bulk-block'},node('summary',{},'Bulk block'),bulkForm)),
     state.ip&&result.ReputationConfigured&&reputationPanel(state.ip));
 }
 
