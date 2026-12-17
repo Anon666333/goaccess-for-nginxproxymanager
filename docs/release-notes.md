@@ -1,5 +1,11 @@
 # Traffic Monitor release notes
 
+## 0.4.3
+
+- Group navigation by operator task and provide a keyboard-accessible menu on phones.
+- Bring request evidence and security indicators forward, simplify filters, and show each request as a readable record on phones.
+- Preserve security view filters when returning from an indicator, and link Firewall directly to its integration settings.
+
 ## 0.4.2
 
 - Show confirmed Cloudflare blocks in visitor rows and default new blocks to a managed account.

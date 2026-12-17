@@ -101,6 +101,10 @@ try{
 
   await go('/investigate/requests');
   const exclusionLabel='Exclude IPs and CIDRs (comma-separated)';
+  const moreFilters=page.locator('.more-filters');
+  await visible(moreFilters);
+  assert.equal(await moreFilters.evaluate(details=>details.open),false);
+  await moreFilters.getByText('More filters',{exact:true}).click();
   await page.getByLabel(exclusionLabel,{exact:true}).fill('8.8.8.8, 2001:db8::/32');
   await page.getByRole('button',{name:'Apply filters'}).click();
   await visible(page.getByRole('link',{name:'Exclude · 8.8.8.8 ×',exact:true}));
@@ -116,12 +120,16 @@ try{
   assert.equal(new URL(page.url()).searchParams.get('exclude'),'8.8.8.8');
   await visible(page.getByRole('link',{name:'Exclude · 8.8.8.8 ×',exact:true}));
 
-  await go('/investigate/security');
+  await go('/investigate/security?service=media.example.test&ack=false');
   await page.getByRole('link',{name:'sensitive-path',exact:true}).first().click();
   await visible(page.getByRole('heading',{name:'Supporting request'}));
   await page.getByRole('button',{name:'Acknowledge'}).click();
   await visible(page.getByRole('button',{name:'Reopen'}));
   await page.screenshot({path:'validation-results/security.png'});
+  await page.getByRole('link',{name:'‹ Security',exact:true}).click();
+  await visible(page.getByRole('heading',{name:'Security',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.get('service'),'media.example.test');
+  assert.equal(new URL(page.url()).searchParams.get('ack'),'false');
   await go('/investigate/watchlist');
   await page.getByLabel('Address or pattern').fill('203.0.113.7');
   await page.getByLabel('Label',{exact:true}).fill('Browser fixture');
@@ -139,6 +147,11 @@ try{
 
   await go('/investigate/settings');
   await page.getByLabel('Live feed rows').fill('120');
+  const settingsNav=page.getByRole('navigation',{name:'Settings sections'});
+  await settingsNav.getByRole('link',{name:'Cloudflare',exact:true}).click();
+  assert.equal(new URL(page.url()).hash,'#cloudflare');
+  await settingsNav.getByRole('link',{name:'Runtime settings',exact:true}).click();
+  assert.equal(await page.getByLabel('Live feed rows').inputValue(),'120');
   await page.getByRole('button',{name:'Save settings'}).click();
   await visible(page.getByText('Settings saved.',{exact:true}));
   await page.getByText('Add webhook destination',{exact:true}).click();
@@ -161,6 +174,7 @@ try{
   await go('/investigate/firewall');
   await visible(page.getByRole('heading',{name:'Firewall',exact:true}));
   await visible(page.getByText('Select managed scopes in Settings to synchronize Cloudflare blocks.'));
+  assert.equal(await page.getByRole('link',{name:'Integration settings'}).getAttribute('href'),'/investigate/settings#cloudflare');
   await page.getByRole('link',{name:'Trusted IPs',exact:true}).click();
   await page.getByLabel('Trusted IP or CIDR').fill('203.0.113.7');
   await page.getByLabel('Reason',{exact:true}).fill('Firewall browser fixture');
@@ -306,12 +320,29 @@ try{
   await small.screenshot({path:'validation-results/overview-mobile.png'});
   await small.goto(base+'/investigate/requests');
   await visible(small.getByRole('heading',{name:'Requests'}));
+  const mobileRequests=small.getByRole('table',{name:'Individual requests'});
+  await visible(mobileRequests.getByRole('link',{name:'/stream-check',exact:true}).first());
+  await visible(mobileRequests.getByRole('row').filter({hasText:'/stream-check'}).first().getByText('200',{exact:true}));
+  assert.equal(await mobileRequests.evaluate(table=>table.clientWidth===table.scrollWidth),true);
   assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await small.screenshot({path:'validation-results/mobile.png'});
-  await small.goto(base+'/investigate/firewall');
+  const menu=small.getByRole('button',{name:'Menu',exact:true});
+  const mobileNav=small.getByRole('navigation',{name:'Main navigation'});
+  await menu.click();
+  await visible(mobileNav.getByRole('link',{name:'Settings',exact:true}));
+  assert.equal(await mobileNav.getByRole('link',{name:'Requests',exact:true}).getAttribute('aria-current'),'page');
+  await mobileNav.getByRole('link',{name:'Settings',exact:true}).press('Escape');
+  assert.equal(await menu.getAttribute('aria-expanded'),'false');
+  assert.equal(await small.evaluate(()=>document.activeElement.textContent),'Menu');
+  await menu.click();
+  await mobileNav.getByRole('link',{name:'Firewall',exact:true}).click();
   await visible(small.getByRole('heading',{name:'Firewall',exact:true}));
   assert.equal(await small.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await small.screenshot({path:'validation-results/firewall-mobile.png'});
+  await page.route('**/api/v1/events?*',route=>route.fulfill({status:503,json:{error:'Fixture service unavailable'}}));
+  await go('/investigate/');
+  await visible(page.getByRole('heading',{name:'Traffic over time'}));
+  await visible(page.getByText('Security indicators are unavailable.',{exact:true}));
   assert.deepEqual(failures,[]);
   console.log('Browser acceptance passed');
 }finally{
