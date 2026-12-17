@@ -1,5 +1,9 @@
 # Traffic Monitor release notes
 
+## 0.4.1
+
+- Restored the original GoAccess favicon in the native application. The icon comes from the bundled GoAccess 1.12 HTML generator.
+
 ## 0.4.0
 
 - Added removable IPv4, IPv6, and CIDR exclusions to investigation URLs, aggregates, results, and exports.

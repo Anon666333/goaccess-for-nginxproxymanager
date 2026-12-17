@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 const { chromium, devices } = await import(process.env.E2E_PLAYWRIGHT || 'playwright');
 import { mkdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -21,6 +22,13 @@ try{
 
   await go('/investigate/');
   await visible(page.getByRole('heading',{name:'Traffic overview'}));
+  const favicon=await page.locator('link[rel="icon"]').getAttribute('href');
+  assert.equal(favicon,'/investigate/favicon.ico');
+  const iconResponse=await desktop.request.get(base+favicon);
+  assert.equal(iconResponse.status(),200);
+  assert.equal(iconResponse.headers()['content-type'],'image/x-icon');
+  assert.equal(createHash('sha256').update(await iconResponse.body()).digest('hex'),
+    '1e1e5baa00e665d329890b9a1518ecb996abd3c78e4903b1ef47fa11b3379a54');
   await visible(page.getByRole('heading',{name:'Requests over time'}));
   assert.equal(await page.locator('iframe').count(),0);
   const countryMap=page.getByRole('group',{name:'Traffic by country'});

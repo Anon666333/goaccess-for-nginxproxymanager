@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.4.0"
+const version = "0.4.1"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
@@ -240,6 +240,8 @@ func (s *Server) serveUI(w http.ResponseWriter, r *http.Request) {
 		file, typ = "app.js", "application/javascript; charset=utf-8"
 	case "/investigate/world.json":
 		file, typ = "world.json", "application/json"
+	case "/investigate/favicon.ico":
+		file, typ = "favicon.ico", "image/x-icon"
 	case "/investigate/styles.css":
 		file, typ = "styles.css", "text/css; charset=utf-8"
 	case "/", "/investigate", "/investigate/", "/investigate/live", "/investigate/analytics", "/investigate/visitors", "/investigate/services", "/investigate/requests", "/investigate/security", "/investigate/watchlist", "/investigate/firewall", "/investigate/settings":
