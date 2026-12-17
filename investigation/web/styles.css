@@ -57,7 +57,8 @@ input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 label input, label select { width:100%; min-width:0 }
 label input[type=checkbox] { width:auto; min-height:0 }
 .filter-actions { margin-top:8px }
-.saved-filters{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.saved-filters{border-bottom:1px solid var(--line);background:var(--surface);padding:8px clamp(12px,4vw,45px)}
+.saved-filters [role=status]:empty{display:none}
 .filter-dialog{width:min(780px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:20px}
 .filter-dialog::backdrop{background:#0008}
 .filter-dialog h2{margin-bottom:12px}

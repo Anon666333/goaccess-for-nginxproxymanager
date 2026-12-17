@@ -1,5 +1,10 @@
 # Traffic Monitor release notes
 
+## 0.4.6
+
+- Make saved filters available throughout the dashboard and migrate existing per-screen filters into the shared list.
+- Carry explicitly applied filters through navigation while keeping visitor and service drill-downs temporary.
+
 ## 0.4.5
 
 - Keep visitor and service drill-downs scoped to the investigation and add named filters that can be saved, edited, and reused in the same browser.

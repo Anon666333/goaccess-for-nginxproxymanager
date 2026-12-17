@@ -112,17 +112,35 @@ try{
   await saveFilter.getByRole('button',{name:'Save filter',exact:true}).click();
   await saveFilter.waitFor({state:'hidden'});
   assert.equal(new URL(page.url()).searchParams.has('status'),false);
-  await page.reload();
+  await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Settings',exact:true}).click();
   await page.getByLabel('Saved filters',{exact:true}).selectOption({label:'Denied'});
   await page.getByRole('button',{name:'Edit saved filter',exact:true}).click();
   const editFilter=page.getByRole('dialog',{name:'Edit saved filter',exact:true});
   await editFilter.getByLabel('Filter name').fill('Successful');
   await editFilter.getByLabel('HTTP status',{exact:true}).fill('200');
+  await editFilter.getByLabel('Source IP',{exact:true}).fill('203.0.113.7');
   await editFilter.getByRole('button',{name:'Save changes',exact:true}).click();
   await editFilter.waitFor({state:'hidden'});
   await page.getByRole('button',{name:'Apply saved filter',exact:true}).click();
+  const mainNav=page.getByRole('navigation',{name:'Main navigation'});
+  await mainNav.getByRole('link',{name:'Visitors',exact:true}).click();
+  await visible(page.getByRole('table',{name:'Visitors',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.get('ip'),'203.0.113.7');
+  await mainNav.getByRole('link',{name:'Requests',exact:true}).click();
   await visible(page.getByRole('link',{name:'HTTP status · 200 ×',exact:true}));
   assert.equal(new URL(page.url()).searchParams.get('status'),'200');
+  await page.getByRole('button',{name:'Clear dashboard filters',exact:true}).click();
+  await page.getByRole('link',{name:'HTTP status · 200 ×',exact:true}).waitFor({state:'hidden'});
+  await page.evaluate(()=>localStorage.setItem('goaccess-saved-filters:analytics',JSON.stringify([
+    {id:'legacy',name:'Prior filter',values:{country:'US',interval:'1d'}}
+  ])));
+  await page.evaluate(()=>localStorage.removeItem('goaccess-saved-filters'));
+  await go('/investigate/firewall');
+  await page.getByLabel('Saved filters',{exact:true}).selectOption({label:'Prior filter'});
+  await page.getByRole('button',{name:'Edit saved filter',exact:true}).click();
+  await visible(page.getByRole('dialog',{name:'Edit saved filter'}).getByLabel('Country code',{exact:true}));
+  assert.equal(await page.getByRole('dialog',{name:'Edit saved filter'}).getByLabel('Chart interval',{exact:true}).inputValue(),'1d');
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
   await go('/investigate/requests');
   const exclusionLabel='Exclude IPs and CIDRs (comma-separated)';
   const moreFilters=page.locator('.more-filters');

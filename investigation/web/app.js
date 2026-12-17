@@ -1,6 +1,59 @@
 const base='/investigate/', api='/api/v1/';
 const views={overview:'Overview',analytics:'Analytics',live:'Live Activity',visitors:'Visitors',services:'Services',requests:'Requests',security:'Security',watchlist:'Watchlist',firewall:'Firewall',settings:'Settings'};
 const view=location.pathname.slice(base.length) || 'overview', state=Object.fromEntries(new URLSearchParams(location.search));
+const requestFilterKeys=['exclude','search','target_search','ip','cidr','service','endpoint','method','status','category','country','asn','provider','agent','browser','os','internal','indicator','watch','from','to','device','bot','resource','referrer','referrer_host','campaign','campaign_source','campaign_medium','hour','flagged','firewall','severity'];
+const viewOptions={
+  overview:{interval:'chart_interval'},analytics:{interval:'chart_interval'},
+  requests:{sort:'request_sort'},live:{sort:'request_sort'},
+  visitors:{sort:'visitor_sort'},services:{sort:'service_sort'},firewall:{sort:'block_sort'}
+};
+const sharedFilterKeys=[...requestFilterKeys,'id','rule','ack','visitor_search','service_search','block_search','origin','scope',
+  ...new Set(Object.values(viewOptions).flatMap(options=>Object.values(options)))];
+const filterSessionKey='goaccess-active-filters', savedFiltersKey='goaccess-saved-filters';
+function readStorage(storage,key,fallback){
+  try{return JSON.parse(storage.getItem(key))??fallback;}catch{return fallback;}
+}
+const active=readStorage(sessionStorage,filterSessionKey,{values:{}});
+let filterDraft=null;
+const pick=(values,keys)=>Object.fromEntries(keys.filter(key=>values[key]).map(key=>[key,values[key]]));
+function sharedFilterName(key,page){
+  if(key==='target_search')return 'search';
+  if(key==='directory_search')return page==='visitors'?'visitor_search':'service_search';
+  if(key==='search'&&page==='firewall')return 'block_search';
+  return viewOptions[page]?.[key]||key;
+}
+function sharedValues(values,page){
+  return pick(Object.fromEntries(Object.entries(values).map(([key,value])=>[sharedFilterName(key,page),value])),sharedFilterKeys);
+}
+function viewFilters(page,values){
+  const options=Object.fromEntries(Object.entries(viewOptions[page]||{}).filter(([,key])=>values[key]).map(([name,key])=>[name,values[key]]));
+  const traffic={...pick(values,[...requestFilterKeys,'id']),...options};
+  switch(page){
+  case 'settings': return pick(values,['exclude']);
+  case 'firewall': return {...pick(values,['exclude','ip','origin','scope']),search:values.block_search,...options};
+  case 'security': delete traffic.id;return {...traffic,...pick(values,['rule','ack'])};
+  case 'visitors': return {...traffic,list:traffic.ip?'1':null,directory_search:values.visitor_search};
+  case 'services': return {...traffic,list:traffic.service?'1':null,directory_search:values.service_search};
+  default: return traffic;
+  }
+}
+function navigationFilters(page){
+  return page==='watchlist'?pick(active.values,['exclude']):viewFilters(page,active.values);
+}
+function rememberFilters(values,preset){
+  active.values=values;
+  active.preset=preset;
+  try{sessionStorage.setItem(filterSessionKey,JSON.stringify(active));}catch{}
+}
+function applyDashboardFilters(values,preset){
+  rememberFilters(values,preset);
+  let extra={};
+  if(view==='analytics')extra=analyticsContext();
+  if(view==='live')extra={interval:state.interval};
+  if(view==='firewall')extra={tab:state.tab};
+  if(view==='watchlist'&&(state.watch||state.matches))extra={...viewFilters(view,values),matches:true};
+  location.assign(url(view,{exclude:null,...navigationFilters(view),...extra})+(view==='settings'?location.hash:''));
+}
 const main=document.querySelector('main'), theme=document.querySelector('#theme');
 const mount=(...items)=>main.replaceChildren(...items.filter(item=>item!=null&&item!==false&&item!==''));
 const n=new Intl.NumberFormat(), dt=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
@@ -27,6 +80,7 @@ const visitor=(ip)=>link(ip,url('visitors',{...requestContext(),ip}),'num'), ser
 const go=(label,page,args,klass='button')=>link(label,url(page,args),klass);
 const btn=(text,fn)=>{const el=node('button',{type:'button'},text);el.onclick=fn;return el;};
 const submit=(text)=>node('button',{type:'submit',class:'primary'},text);
+const plainClick=event=>!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey;
 const title=views[view] || 'GoAccess';
 const navigation=document.querySelector('#main-navigation'), navToggle=document.querySelector('.nav-toggle');
 const navGroups=[
@@ -37,9 +91,10 @@ const navGroups=[
 ];
 navigation.append(...navGroups.map(([label,keys])=>node('div',{class:'nav-group'},
   node('span',{class:'nav-label'},label),keys.map(key=>node('a',{
-    href:url(key),
+    href:url(key,navigationFilters(key)),
     'aria-current':key===view?'page':null
   },views[key])))));
+document.querySelector('.brand').href=url('overview',navigationFilters('overview'));
 navToggle.onclick=()=>navToggle.setAttribute('aria-expanded',String(navToggle.getAttribute('aria-expanded')==='false'));
 document.querySelector('.sidebar').addEventListener('keydown',event=>{
   if(event.key==='Escape'&&navToggle.getAttribute('aria-expanded')==='true'){
@@ -86,9 +141,7 @@ function page(more){
     node('span',{},'Page '+(offset/50+1)),more&&offset<100000&&go('Next',view,{...state,offset:offset+50}));
 }
 function requestContext(){
-  const keep=view==='firewall'?['exclude','ip']:
-    ['exclude','search','target_search','ip','cidr','service','endpoint','method','status','category','country','asn','provider','agent','browser','os','internal','indicator','watch','from','to','device','bot','resource','referrer','referrer_host','campaign','campaign_source','campaign_medium','hour','flagged','firewall','severity'];
-  return Object.fromEntries(keep.filter(k=>state[k]).map(k=>[k,state[k]]));
+  return pick(state,view==='firewall'?['exclude','ip']:requestFilterKeys);
 }
 const req=(label,extra)=>link(label,url('requests',{...requestContext(),...extra}));
 const transfer=r=>r.SizeKnown===false||(r.SizeKnown==null&&r.Size===0)?'Unavailable':bytes(r.Size);
@@ -145,16 +198,22 @@ function filterValues(form,values){
   }
   return next;
 }
-function savedFilters(fields,form,initial,extra){
-  const storageKey='goaccess-saved-filters:'+view;
-  const read=()=>{
-    try{return JSON.parse(localStorage.getItem(storageKey))||[];}catch{return [];}
-  };
+function savedFilters(){
+  const legacy=Object.keys(views).flatMap(page=>readStorage(localStorage,savedFiltersKey+':'+page,[])
+    .map(item=>({...item,values:sharedValues(item.values,page)})));
+  const read=()=>readStorage(localStorage,savedFiltersKey,legacy);
+  const fields=[['exclude','Exclude IPs and CIDRs (comma-separated)'],...requestFields.filter(([key])=>key!=='sort'),
+    ...sharedFilterKeys.filter(key=>!['exclude','target_search'].includes(key)&&!requestFields.some(([name])=>name===key))
+      .map(key=>[key,filterLabel(key),key==='ack'?[['','Any'],['false','Open'],['true','Acknowledged']]:undefined])];
   const select=node('select',{'aria-label':'Saved filters'});
   const status=node('p',{role:'status',class:'hint'});
+  const items=read();
+  if(items.length&&localStorage.getItem(savedFiltersKey)===null){
+    try{localStorage.setItem(savedFiltersKey,JSON.stringify(items));}catch{}
+  }
   const apply=btn('Apply saved filter',()=>{
     const saved=read().find(item=>item.id===select.value);
-    if(saved)location.assign(url(view,{exclude:null,...saved.values,...extra}));
+    if(saved)applyDashboardFilters(saved.values,saved.id);
   });
   const edit=btn('Edit saved filter',()=>{
     const saved=read().find(item=>item.id===select.value);
@@ -170,9 +229,11 @@ function savedFilters(fields,form,initial,extra){
     const name=field('name','Filter name',saved?.name);
     name.querySelector('input').required=true;
     name.querySelector('input').maxLength=80;
-    const editorFields=[...fields,...Object.keys(values).filter(key=>!fields.some(([k])=>k===key))
-      .map(key=>[key,filterLabel(key)])];
-    const criteria=node('form',{},div('fields',editorFields.map(field=>filterInput(field,values))));
+    const quick=['search','ip','service','status'];
+    const visible=new Set([...quick,...Object.keys(values)]);
+    const criteria=node('form',{},div('fields',fields.filter(([key])=>visible.has(key)).map(field=>filterInput(field,values))),
+      node('details',{},node('summary',{},'More criteria'),
+        div('fields',fields.filter(([key])=>!visible.has(key)).map(field=>filterInput(field,values)))));
     const dialogTitle=saved?'Edit saved filter':'Save filter';
     const feedback=node('p',{role:'status',class:'hint'});
     const dialog=node('dialog',{class:'filter-dialog','aria-label':dialogTitle},node('h2',{},dialogTitle));
@@ -182,7 +243,8 @@ function savedFilters(fields,form,initial,extra){
         const items=read();
         const id=saved?.id||String(Date.now())+'-'+Math.random().toString(36).slice(2);
         if(remove){
-          localStorage.setItem(storageKey,JSON.stringify(items.filter(item=>item.id!==id)));
+          localStorage.setItem(savedFiltersKey,JSON.stringify(items.filter(item=>item.id!==id)));
+          if(active.preset===id)rememberFilters(active.values);
         }else{
           const filterName=name.querySelector('input').value.trim();
           if(!filterName){feedback.textContent='Enter a filter name.';return;}
@@ -191,7 +253,7 @@ function savedFilters(fields,form,initial,extra){
           const index=items.findIndex(item=>item.id===id);
           if(index===-1)items.push(updated);
           else items[index]=updated;
-          localStorage.setItem(storageKey,JSON.stringify(items));
+          localStorage.setItem(savedFiltersKey,JSON.stringify(items));
         }
         dialog.close();
         update(remove?'':id);
@@ -209,11 +271,22 @@ function savedFilters(fields,form,initial,extra){
     document.body.append(dialog);
     dialog.showModal();
   }
-  update();
-  return div('saved-filters',div('controls',select,apply,edit,btn('Save filter',()=>open(null,filterValues(form,initial)))),status);
+  update(active.preset);
+  return div('saved-filters',div('controls',select,apply,edit,btn('Save filter',()=>{
+    const context=requestContext();
+    if(state.list!=='1'&&view==='visitors')delete context.ip;
+    if(state.list!=='1'&&view==='services')delete context.service;
+    const values={...active.values,...sharedValues(context,view)};
+    open(null,filterDraft?filterDraft(values):values);
+  }),Object.keys(active.values).length>0&&btn('Clear dashboard filters',()=>applyDashboardFilters({}))),status);
+}
+function updateSharedFilterFields(form,values){
+  const next={...values};
+  for(const key of new FormData(form).keys())delete next[sharedFilterName(key,view)];
+  return {...next,...sharedValues(filterValues(form,pick(state,['from','to'])),view)};
 }
 function filters(fields,extra={},visibleKeys=null){
-  const canSave=fields.length>0&&['overview','analytics','requests','live','visitors','services','security'].includes(view);
+  const editsCriteria=fields.length>0;
   fields=[['exclude','Exclude IPs and CIDRs (comma-separated)'],...fields];
   const current={...state,search:state.search||state.target_search};
   const inputs=fields.map(spec=>[spec[0],filterInput(spec,current)]);
@@ -222,12 +295,18 @@ function filters(fields,extra={},visibleKeys=null){
   const selected=advanced.filter(([key])=>state[key]&&!(key==='sort'&&state[key]==='newest')).length;
   const controls=[div('fields',primary.map(([,input])=>input)),advanced.length>0&&
     node('details',{class:'more-filters'},node('summary',{},'More filters',selected?' ('+selected+' applied)':''),div('fields',advanced.map(([,input])=>input)))];
-  const f=node('form',{},controls,div('controls filter-actions',submit('Apply filters'),go('Clear',view,{...extra,exclude:null})));
+  const clear=go('Clear',view,{...extra,exclude:null});
+  clear.onclick=event=>{
+    if(plainClick(event))rememberFilters({});
+  };
+  const f=node('form',{},controls,div('controls filter-actions',submit('Apply filters'),clear));
+  if(editsCriteria)filterDraft=values=>updateSharedFilterFields(f,values);
   f.onsubmit=(event)=>{
     event.preventDefault();
+    rememberFilters(updateSharedFilterFields(f,active.values));
     location.assign(url(view,{exclude:null,...filterValues(f,{...requestContext(),...extra})}));
   };
-  return canSave?div('',f,savedFilters(fields,f,requestContext(),extra)):f;
+  return f;
 }
 const requestFields=[['search','Target contains'],['ip','Source IP'],['cidr','CIDR range'],['service','Domain'],['endpoint','Endpoint'],
   ['method','Method'],['status','HTTP status'],['category','Status class',[['','Any'],...Array.from({length:5},(_,i)=>[i+1,(i+1)+'xx'])]],
@@ -241,7 +320,9 @@ const requestFields=[['search','Target contains'],['ip','Source IP'],['cidr','CI
   ['from','From (local time)'],['to','To (local time)'],['sort','Sort by',[['newest','Newest'],['oldest','Oldest'],['size','Largest transfer'],['status','HTTP status']]]];
 const exclusionValues=value=>String(value||'').split(',').map(v=>v.trim()).filter(Boolean);
 const quickRequestFilters=['search','ip','service','status'];
-const filterLabel=key=>({target_search:'Target contains',directory_search:'Search',rule:'Rule',ack:'Acknowledgement',origin:'Origin'})[key]||
+const filterLabel=key=>({target_search:'Target contains',directory_search:'Search',rule:'Security rule',ack:'Acknowledgement',
+  visitor_search:'Visitor search',service_search:'Service search',block_search:'Firewall search',origin:'Block origin',scope:'Cloudflare scope',
+  chart_interval:'Chart interval',request_sort:'Request sort',visitor_sort:'Visitor sort',service_sort:'Service sort',block_sort:'Firewall sort'})[key]||
   requestFields.find(([name])=>name===key)?.[1]||labels[key]||key;
 function activeFilters(clear={}){
   const context=view==='firewall'?{exclude:state.exclude,search:state.search,ip:state.ip,origin:state.origin}:
@@ -249,16 +330,38 @@ function activeFilters(clear={}){
       ...(view==='requests'?{id:state.id}:{}),...(view==='visitors'||view==='services'?{directory_search:state.directory_search}:{})};
   for(const key of Object.keys(context))if(!context[key]||clear[key]===context[key])delete context[key];
   if(!Object.keys(context).length)return null;
+  const clearAll=go('Clear all',view,{...clear,exclude:null});
+  clearAll.onclick=event=>{if(plainClick(event))rememberFilters({});};
   return node('nav',{'aria-label':'Investigation filters',class:'filter-context'},
     Object.entries(context).flatMap(([key,value])=>{
-      if(key==='exclude')return exclusionValues(value).map((entry,i,list)=>link('Exclude · '+entry+' ×',url(view,{...state,offset:null,exclude:list.filter((_,j)=>j!==i).join(',')}),'filter-chip'));
+      if(key==='exclude')return exclusionValues(value).map((entry,i,list)=>{
+        const exclude=list.filter((_,j)=>j!==i).join(',');
+        const chip=link('Exclude · '+entry+' ×',url(view,{...state,offset:null,exclude}),'filter-chip');
+        chip.onclick=event=>{
+          if(!plainClick(event))return;
+          const values={...active.values};
+          if(exclude)values.exclude=exclude;
+          else delete values.exclude;
+          rememberFilters(values);
+        };
+        return chip;
+      });
       const next={...state,offset:null};delete next[key];
       const label=filterLabel(key);
       const date=new Date(value);
       const display=(key==='from'||key==='to')&&!isNaN(date)?dt.format(date):
         key==='ack'?(value==='true'?'Acknowledged':'Open'):key==='severity'?severityName(value):value;
-      return link(label+' · '+display+' ×',url(view,next),'filter-chip');
-    }),go('Clear all',view,{...clear,exclude:null}));
+      const chip=link(label+' · '+display+' ×',url(view,next),'filter-chip');
+      chip.onclick=event=>{
+        if(!plainClick(event))return;
+        const values={...active.values};
+        for(const [name,criterion] of Object.entries(sharedValues({[key]:value},view))){
+          if(criterion===values[name])delete values[name];
+        }
+        rememberFilters(values);
+      };
+      return chip;
+    }),clearAll);
 }
 const labels={timeline:'Traffic history',hour:'Hour of day (UTC)',service:'Services',status:'HTTP status',
   country:'Countries',method:'Methods',endpoint:'Endpoints',ip:'Visitors',asn:'ASN',provider:'Network providers',
@@ -600,11 +703,11 @@ async function live(){
   start();
 }
 async function directory(kind){
-  const isIP=kind==='visitors',key=isIP?'ip':'service',value=state[key];
+  const isIP=kind==='visitors',key=isIP?'ip':'service',value=state.list==='1'?null:state[key];
   if(!value){
     const results=await data(kind,state);
     mount(heading(views[kind],isIP?'Investigate the source IP recorded by NPM.':'Investigate domains and virtual hosts.'),
-      activeFilters(),panel('Search',filters([['directory_search',isIP?'IP address':'Domain'],['sort','Sort by',[['size','Request volume'],['newest','Last activity'],['oldest','Name']]]])),
+      activeFilters(),panel('Search',filters([['directory_search',isIP?'IP address':'Domain'],['sort','Sort by',[['size','Request volume'],['newest','Last activity'],['oldest','Name']]]],{list:state.list})),
       table(views[kind],[isIP?'Visitor':'Domain','Requests','History'],results.items.map(g=>[isIP?visitorCell(g.Key):service(g.Key),count(g.Count),go('Requests','requests',{...requestContext(),[key]:g.Key})])),page(results.more));
     return;
   }
@@ -621,7 +724,7 @@ async function directory(kind){
     return;
   }
   const [p,recent]=await Promise.all([data(isIP?'visitor':'service',{...requestContext(),[key]:value}),data('requests',{...requestContext(),[key]:value,limit:12})]);
-  mount(link('‹ '+views[kind],url(kind,{...requestContext(),[key]:null}),'back-link'),
+  mount(link('‹ '+views[kind],url(kind,navigationFilters(kind)),'back-link'),
     heading(p.Key,isIP?'NAT, proxies, and VPNs can share an address.':'Traffic observed for this virtual host.',
       go('All requests','requests',{...requestContext(),[key]:value},'button primary'),go(count(p.WatchlistMatches)+' watchlist matches','watchlist',{...requestContext(),[key]:value,matches:true})),
     cards({'Requests':count(p.Requests),'Successful / redirected':count(p.Success),'Failed':count(p.Failed),'Transferred':bytes(p.Bytes),
@@ -694,10 +797,10 @@ async function watchlist(){
     field('Pattern','Address or pattern',current?.Pattern),field('Label','Label',current?.Label),field('Notes','Notes',current?.Notes),
     field('Notify','Eligible for webhook',current?.Notify,'checkbox')),div('controls',submit(current?'Save entry':'Add entry'),current&&go('Cancel','watchlist',{})));
   bind(f,async(v)=>{await data('watchlist',{},'POST',{...Object.fromEntries(v),ID:current?.ID||0,Notify:v.has('Notify')});location.assign(url('watchlist'));},'Saved.');
-  mount(heading('Watchlist','Track selected traffic as requests are indexed.',go('View all matches','watchlist',{matches:true})),
+  mount(heading('Watchlist','Track selected traffic as requests are indexed.',go('View all matches','watchlist',{...viewFilters('watchlist',active.values),matches:true})),
     panel(current?'Edit watch':'Add a watch',hint('Patterns support * for any span and ? for one character.'),f),status,
     table('Watchlist entries',['Type','Pattern','Label','Notes','Webhook','Actions'],entries.map(w=>[w.Kind,w.Pattern,w.Label||'—',w.Notes||'—',w.Notify?'Eligible':'Off',
-      div('controls',go('Matches','watchlist',{watch:w.ID}),go('Edit','watchlist',{edit:w.ID}),btn('Remove',async()=>{
+    div('controls',go('Matches','watchlist',{...viewFilters('watchlist',active.values),watch:w.ID}),go('Edit','watchlist',{edit:w.ID}),btn('Remove',async()=>{
         if(!confirm('Remove this watch and its match associations?'))return;
         try{await data('watchlist',{id:w.ID},'DELETE');location.assign(url('watchlist'));}catch(e){status.textContent=e.message;}
       }))])));
@@ -1300,4 +1403,5 @@ async function firewallPage(){
 }
 
 const render={overview,analytics,requests,live,visitors:()=>directory('visitors'),services:()=>directory('services'),security,watchlist,firewall:firewallPage,settings:settingsView}[view];
+document.querySelector('#dashboard-filters').append(savedFilters());
 (render?render():Promise.reject(Error('Unknown page.'))).catch(e=>mount(heading(title,'The page could not load.'),node('p',{class:'error',role:'alert'},e.message),state.exclude&&go('Remove IP exclusions',view,{...state,exclude:null}),link('Retry',location.href,'button')));
