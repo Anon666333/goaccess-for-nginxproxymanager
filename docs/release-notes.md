@@ -1,5 +1,11 @@
 # Traffic Monitor release notes
 
+## 0.4.8
+
+- Create and edit firewall automation rules in place. Failed saves keep the draft open.
+- Choose named conditions, severity levels and time presets, with contextual help and custom durations.
+- Simplify navigation, filters and tables across desktop and mobile layouts.
+
 ## 0.4.7
 
 - Store saved filters in the GoAccess data volume so dashboard operators can use them across browsers and service restarts.

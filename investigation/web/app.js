@@ -89,11 +89,27 @@ const navGroups=[
   ['Response',['security','watchlist','firewall']],
   ['Administration',['settings']]
 ];
+function navIcon(key){
+  const paths={
+    overview:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    live:'M2 12h5l3-9 4 18 3-9h5',analytics:'M4 20V10m8 10V4m8 16v-7',
+    requests:'M4 7h16l-4-4m4 14H4l4 4',
+    visitors:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21a8 7 0 0 1 16 0',
+    services:'M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1',
+    security:'M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6',
+    watchlist:'M2 12Q12-3 22 12 12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+    firewall:'M2 4h20v16H2zM2 9h20M2 15h20M12 4v5m-5 0v6m10-6v6m-5 0v5',
+    settings:'M3 7h4m6 0h8M3 17h8m6 0h4M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM17 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'
+  };
+  const icon=svgNode('svg',{viewBox:'0 0 24 24',width:18,height:18,fill:'none',stroke:'currentColor','stroke-width':1.7,'stroke-linejoin':'round','stroke-linecap':'round','aria-hidden':true});
+  icon.append(svgNode('path',{d:paths[key]}));
+  return icon;
+}
 navigation.append(...navGroups.map(([label,keys])=>node('div',{class:'nav-group'},
   node('span',{class:'nav-label'},label),keys.map(key=>node('a',{
     href:url(key,navigationFilters(key)),
     'aria-current':key===view?'page':null
-  },views[key])))));
+  },navIcon(key),views[key])))));
 document.querySelector('.brand').href=url('overview',navigationFilters('overview'));
 navToggle.onclick=()=>navToggle.setAttribute('aria-expanded',String(navToggle.getAttribute('aria-expanded')==='false'));
 document.querySelector('.sidebar').addEventListener('keydown',event=>{
@@ -180,8 +196,19 @@ function field(key,label,value='',type='text',choices){
   return node('label',{},label,input);
 }
 function local(value){if(!value)return '';const d=new Date(value);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
+let suggestionID=0;
 function filterInput([key,label,choices],values){
   if(key==='exclude')return node('label',{},label,node('input',{name:key,value:values.exclude,maxlength:2048}));
+  if(['indicator','rule','method','status','country'].includes(key)){
+    const list=node('datalist',{id:'choices-'+key+'-'+(++suggestionID)});
+    const options=key==='country'?countryOptions():key==='status'?[[200,'OK'],[301,'Moved permanently'],[302,'Found'],[304,'Not modified'],[400,'Bad request'],[401,'Unauthorized'],[403,'Forbidden'],[404,'Not found'],[429,'Too many requests'],[500,'Server error'],[502,'Bad gateway'],[503,'Unavailable'],[504,'Gateway timeout']]:
+      key==='method'?['GET','POST','HEAD','PUT','PATCH','DELETE','OPTIONS','CONNECT','TRACE'].map(v=>[v,v]):detectionOptions;
+    list.append(...options.map(([value,label])=>node('option',{value,label})));
+    const wrapper=field(key,label,values[key]);
+    wrapper.lastChild.setAttribute('list',list.id);
+    wrapper.append(list);
+    return wrapper;
+  }
   if(key==='from'||key==='to')return field(key,label,local(values[key]),'datetime-local');
   return field(key,label,values[key],'text',choices);
 }
@@ -817,6 +844,11 @@ async function watchlist(){
     field('Pattern','Address or pattern',current?.Pattern),field('Label','Label',current?.Label),field('Notes','Notes',current?.Notes),
     field('Notify','Eligible for webhook',current?.Notify,'checkbox')),div('controls',submit(current?'Save entry':'Add entry'),current&&go('Cancel','watchlist',{})));
   bind(f,async(v)=>{await data('watchlist',{},'POST',{...Object.fromEntries(v),ID:current?.ID||0,Notify:v.has('Notify')});location.assign(url('watchlist'));},'Saved.');
+  const patternHelp=hint('');
+  const examples={ip:'Enter one IP address, such as 192.0.2.15.',cidr:'Enter a network, such as 192.0.2.0/24.',service:'Example domain pattern: *.example.com',path:'Example URL path: /admin/*',agent:'Example user agent: *scanner*'};
+  f.elements.Kind.onchange=()=>{patternHelp.textContent=examples[f.elements.Kind.value];};
+  f.elements.Kind.onchange();
+  f.firstChild.after(patternHelp);
   mount(heading('Watchlist','Track selected traffic as requests are indexed.',go('View all matches','watchlist',{...viewFilters('watchlist',active.values),matches:true})),
     panel(current?'Edit watch':'Add a watch',hint('Patterns support * for any span and ? for one character.'),f),status,
     table('Watchlist entries',['Type','Pattern','Label','Notes','Webhook','Actions'],entries.map(w=>[w.Kind,w.Pattern,w.Label||'—',w.Notes||'—',w.Notify?'Eligible':'Off',
@@ -926,9 +958,9 @@ async function settingsView(){
   const [cfg,h,tokens]=await Promise.all([data('settings'),data('health'),data('tokens')]);
   const f=node('form',{},Object.entries(settingGroups).map(([title,fields])=>node('fieldset',{},node('legend',{},title),div('fields',fields.map(([k,label])=>field(k,label,cfg[k],'number'))))),
     node('fieldset',{},node('legend',{},'Network and data collection'),div('fields',
-      field('InternalCIDRs','Internal CIDRs, comma-separated',cfg.InternalCIDRs.join(', ')),field('QueryKeys','Query keys to retain',cfg.QueryKeys.join(', ')),
+      field('InternalCIDRs','Internal CIDRs, comma-separated',cfg.InternalCIDRs.join(', ')),field('QueryKeys','Query keys to retain (comma-separated)',cfg.QueryKeys.join(', ')),
       field('ReferrerAnalytics','Collect referrer origins',cfg.ReferrerAnalytics,'checkbox'),
-      field('ReferrerURLs','Public referrer URLs to match exactly',cfg.ReferrerURLs.join(', ')))),
+      field('ReferrerURLs','Exact public referrer URLs (comma-separated)',cfg.ReferrerURLs.join(', ')))),
     hint('A zero threshold disables that rule. Query values are discarded by default. Add utm_campaign only if your campaign labels are safe to retain.'),
     div('controls',submit('Save settings')));
   bind(f,async(values)=>{
@@ -946,6 +978,8 @@ async function settingsView(){
   const settingPanel=(id,...items)=>{const area=panel(...items);area.id=id;return area;};
   const firewall=cloudflareSettings();
   firewall.id='cloudflare';
+  const examples={InternalCIDRs:'e.g. 192.168.0.0/16',QueryKeys:'e.g. utm_campaign, utm_source',ReferrerURLs:'e.g. https://example.org/news'};
+  for(const [key,example] of Object.entries(examples))f.elements[key].placeholder=example;
   const sectionNav=subnav('Settings sections',sections.map(([key,label])=>[key,label,'#'+key]));
   sectionNav.classList.add('settings-nav');
   mount(heading('Settings','Manage the request index and integration access.'),sectionNav,
@@ -1198,47 +1232,271 @@ const conditionTypes={detection:'Detection rule',severity:'Severity',occurrences
   suspicious_endpoints:'Suspicious endpoint requests',targeted_services:'Targeted services',country:'Country',asn:'ASN',provider:'Network provider',
   ip:'IP address or CIDR',user_agent:'User-agent regular expression',watchlist:'Watchlist match',reputation:'Abuse confidence score'};
 const numericConditions=['severity','occurrences','request_rate','failed_auth','suspicious_endpoints','targeted_services','reputation'];
-function automationPanel(rules,scopes){
-  if(!scopes.length)return null;
-  const current=rules.find(a=>a.ID===Number(state.rule));
-  const a=current||{Name:'',Duration:3600,Window:300,Cooldown:3600,Hourly:5,Daily:20,Logic:'AND',Conditions:[{Field:'severity',Minimum:2}],Enabled:false,DryRun:true,Notify:false};
-  const conditions=div('');
-  function appendCondition(c){
-    const kind=field('Field','Condition',c.Field,'text',Object.entries(conditionTypes)),input=field('Value','Match value',c.Value),threshold=field('Minimum','Minimum',c.Minimum||2,'number');
-    const row=div('fields',kind,input,threshold,btn('Remove condition',()=>row.remove()));
-    kind.querySelector('select').onchange=()=>{
-      const v=kind.querySelector('select').value;
-      threshold.hidden=!numericConditions.includes(v);
-      input.hidden=!threshold.hidden||v==='watchlist';
+const detectionOptions=[
+  ['sensitive-path','Sensitive path'],['scanner-agent','Known scanner agent'],['unexpected-method','Unexpected HTTP method'],
+  ['repeated-401','Repeated 401 responses'],['repeated-403','Repeated 403 responses'],['excessive-404','Excessive 404 responses'],
+  ['possible-brute-force','Possible brute force'],['possible-scanning','Possible scanning'],['high-rate','High request rate'],
+  ['many-endpoints','Many endpoints'],['many-services','Many services']
+];
+const countries='AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW'.split(' ');
+function countryOptions(){
+  const names=new Intl.DisplayNames([navigator.language],{type:'region'});
+  return countries.map(code=>[code,names.of(code)+' ('+code+')']).sort((a,b)=>a[1].localeCompare(b[1]));
+}
+function bounded(key,label,value,max,min=1){
+  const wrapper=field(key,label,value,'number');
+  Object.assign(wrapper.lastChild,{min,max,required:true});
+  return wrapper;
+}
+function timeChoice(key,label,value,max){
+  const choices=[[60,'1 minute'],[300,'5 minutes'],[600,'10 minutes'],[900,'15 minutes'],[1800,'30 minutes'],
+    [3600,'1 hour'],[21600,'6 hours'],[43200,'12 hours'],[86400,'1 day'],[604800,'7 days'],[2592000,'30 days']].filter(([v])=>v<=max);
+  const preset=choices.some(([v])=>v===value);
+  const choice=field(key,label,preset?value:'custom','text',[...choices,['custom','Custom…']]);
+  const seconds=bounded(key+'Seconds',label+' · Seconds (60–'+count(max)+')',value,max,60);
+  const update=()=>{seconds.hidden=seconds.lastChild.disabled=choice.lastChild.value!=='custom';};
+  choice.lastChild.onchange=update;
+  update();
+  return div('time-choice',choice,seconds);
+}
+function conditionValue(c,options){
+  const key=c.Field;
+  if(key==='watchlist')return hint('Matches any watchlist entry.');
+  if(key==='severity')return field('Minimum','Minimum severity',c.Minimum||2,'text',[[1,'Low'],[2,'Medium'],[3,'High']]);
+  if(numericConditions.includes(key)){
+    const max=key==='reputation'?100:2000;
+    return bounded('Minimum','At least (1–'+count(max)+')',c.Minimum||2,max);
+  }
+  if(key==='country'||key==='detection'){
+    const label=key==='country'?'Country':'Detection rule';
+    const choices=[['','Choose a '+label.toLowerCase()],...(key==='country'?countryOptions():options)];
+    if(c.Value&&!choices.some(([v])=>v===c.Value))choices.push([c.Value,c.Value]);
+    const select=field('Value',label,c.Value,'text',choices);
+    select.lastChild.required=true;
+    return select;
+  }
+  const [label,example]={
+    ip:['IP or network','192.0.2.0/24'],provider:['Exact provider name','Example Networks'],
+    asn:['ASN (digits only)','64500'],user_agent:['Regular expression','(?i)scanner']
+  }[key];
+  const input=field('Value',label,c.Value);
+  Object.assign(input.lastChild,{placeholder:'e.g. '+example,required:true,maxLength:250,pattern:key==='asn'?'[0-9]+':'.*\\S.*'});
+  return input;
+}
+function ruleEditor(current,config,commit){
+  const scopes=config.Scopes;
+  const a=current||{Name:'',Duration:3600,Window:300,Cooldown:3600,Hourly:5,Daily:20,Logic:'AND',
+    Conditions:[{Field:'severity',Minimum:2}],Enabled:false,DryRun:true,Notify:false};
+  const title=current?'Edit rule':'New rule';
+  const dialog=node('dialog',{class:'rule-editor','aria-labelledby':'rule-title'});
+  const name=field('Name','Rule name',a.Name);
+  Object.assign(name.lastChild,{required:true,autofocus:true,maxLength:80,pattern:'.*\\S.*',placeholder:'e.g. Repeated sign-in failures'});
+  const scope=field('Scope','Cloudflare scope',current?a.Kind+'/'+a.Scope:config.DefaultBlockScope||'','text',
+    [['','Choose an account or zone'],...scopeFields(scopes)]);
+  scope.lastChild.required=true;
+  if(!current&&scopes.length===1)scope.lastChild.selectedIndex=1;
+  const conditions=div('conditions'),options=[...detectionOptions];
+  const guidance={
+    reputation:'Uses the latest unexpired AbuseIPDB score. A missing score cannot meet this threshold.',
+    request_rate:'Uses the average requests per minute across the evaluation window.',
+    failed_auth:'Counts POST requests to sign-in routes that returned 401 or 403.',
+    suspicious_endpoints:'Counts requests for commonly probed paths, such as /.env.',
+    targeted_services:'Counts distinct services requested by this IP.',
+    occurrences:'Counts requests with one or more security signals.',
+    detection:'Choose a signal recorded on at least one request in the window.',
+    country:'Uses the country reported for the most recent request.',
+    provider:'Copy the full network provider name from the visitor details. Capitalization does not matter.',
+    asn:'Enter the network number from the visitor details without the AS prefix.',
+    user_agent:'Matches any user agent in the window. Use (?i) for a case-insensitive pattern.',
+    ip:'Use a single address or a CIDR range, such as 192.0.2.0/24.'
+  };
+  const detectionSelects=new Set();
+  const add=btn('Add condition',()=>appendCondition({Field:'occurrences',Minimum:2},true));
+  add.className='quiet';
+  function updateButtons(){
+    add.disabled=conditions.childElementCount>=12;
+    for(const button of conditions.querySelectorAll('button'))button.disabled=conditions.childElementCount===1;
+  }
+  let conditionID=0;
+  function appendCondition(c,focus=false){
+    const kind=field('Field','Condition',c.Field,'text',Object.entries(conditionTypes));
+    function control(condition){
+      const wrapper=conditionValue(condition,options);
+      if(condition.Field==='detection')detectionSelects.add(wrapper.lastChild);
+      return wrapper;
+    }
+    const value=div('match-value',control(c));
+    const help=hint(guidance[c.Field]||'');
+    help.id='condition-help-'+(++conditionID);
+    kind.lastChild.setAttribute('aria-describedby',help.id);
+    const cache=new Map([[c.Field,value.firstChild]]);
+    kind.lastChild.onchange=()=>{
+      const key=kind.lastChild.value;
+      if(!cache.has(key))cache.set(key,control({Field:key}));
+      value.replaceChildren(cache.get(key));
+      help.textContent=guidance[key]||'';
     };
-    kind.querySelector('select').onchange();
+    const remove=btn('Remove',()=>{
+      const target=row.nextElementSibling||row.previousElementSibling;
+      row.remove();
+      updateButtons();
+      target.querySelector('select').focus();
+    });
+    remove.className='quiet danger';
+    remove.setAttribute('aria-label','Remove condition');
+    const row=div('condition-row',kind,value,remove,help);
     conditions.append(row);
+    updateButtons();
+    if(focus)kind.lastChild.focus();
   }
   for(const c of a.Conditions)appendCondition(c);
-  const form=node('form',{},div('fields',field('Name','Rule name',a.Name),field('Scope','Cloudflare scope',a.Kind+'/'+a.Scope,'text',scopeFields(scopes)),
-    field('Duration','Block duration in seconds',a.Duration,'number'),field('Window','Evaluation window in seconds',a.Window,'number'),
-    field('Cooldown','Cooldown in seconds',a.Cooldown,'number'),field('Hourly','Hourly execution limit',a.Hourly,'number'),field('Daily','Daily execution limit',a.Daily,'number'),
-    field('Enabled','Enabled',a.Enabled,'checkbox'),field('DryRun','Dry run',a.DryRun,'checkbox'),field('Notify','Notify on evaluation match',a.Notify,'checkbox'),
-    field('Logic','Match conditions',a.Logic,'text',[['AND','All conditions'],['OR','Any condition']])),conditions,
-    div('controls',btn('Add condition',()=>{if(conditions.children.length<12)appendCondition({Field:'occurrences',Minimum:2});}),
-      submit(current?'Save rule':'Create rule'),current&&go('Cancel','firewall',{tab:'automation'})));
-  bind(form,async v=>{
-    const rule={...a,...selectedScope(v.get('Scope')),Name:v.get('Name'),Logic:v.get('Logic')};
-    for(const key of ['Duration','Window','Cooldown','Hourly','Daily'])rule[key]=Number(v.get(key));
-    for(const key of ['Enabled','DryRun','Notify'])rule[key]=v.has(key);
-    rule.Conditions=[...conditions.children].map(row=>{
-      const Field=row.querySelector('select').value;
-      return {Field,Value:row.querySelector('[name=Value]').value,Minimum:Number(row.querySelector('[name=Minimum]').value)};
+  data('watchlist').then(entries=>{
+    for(const w of entries){
+      const id='watch:'+w.ID,label='Watch · '+(w.Label||w.Pattern);
+      options.push([id,label]);
+      for(const select of detectionSelects){
+        const existing=[...select.options].find(o=>o.value===id);
+        if(existing)existing.textContent=label;
+        else select.add(new Option(label,id));
+      }
+    }
+  }).catch(()=>{
+    guidance.detection+=' Watchlist entries could not load. Reopen the editor to retry.';
+    for(const row of conditions.children){
+      if(row.querySelector('[name=Field]').value==='detection')row.lastChild.textContent=guidance.detection;
+    }
+  });
+  const mode=field('Mode','Rule mode',!a.Enabled?'off':a.DryRun?'dry':'live','text',
+    [['off','Disabled'],['dry','Dry run'],['live','Block in Cloudflare']]);
+  const explanation=hint('');
+  explanation.setAttribute('role','status');
+  const save=submit(current?'Save rule':'Create rule');
+  mode.lastChild.onchange=()=>{
+    const v=mode.lastChild.value;
+    explanation.textContent={off:'Saved without evaluating traffic. Choose Dry run to test matches.',
+      dry:'Records matches without blocking traffic.',live:'When automatic evaluation is on, matches can block public IPs in the selected scope.'}[v];
+    explanation.classList.toggle('bad',v==='live');
+  };
+  mode.lastChild.onchange();
+  const hourly=bounded('Hourly','Per hour (1–60)',a.Hourly,60),daily=bounded('Daily','Per day (1–250)',a.Daily,250);
+  const checkLimits=()=>{
+    delete daily.dataset.error;
+    daily.lastChild.setCustomValidity(+daily.lastChild.value<+hourly.lastChild.value?'Set the daily limit at least as high as the hourly limit.':'');
+  };
+  hourly.oninput=daily.oninput=checkLimits;
+  const limits=node('details',{class:'rule-limits'},node('summary',{},'Cooldown and execution limits'),
+    hint('Cooldown limits repeat actions for the same IP. Hourly and daily limits apply across all IPs for this rule, including dry runs.'),
+    div('rule-grid',timeChoice('Cooldown','IP cooldown',a.Cooldown,86400),hourly,daily));
+  const error=node('p',{role:'alert',class:'bad'});
+  const cancel=btn('Cancel',()=>dialog.close());
+  const form=node('form',{},node('h2',{id:'rule-title'},title),
+    div('editor-body',
+      div('rule-grid',name,scope),
+      node('h3',{},'Match traffic'),
+      hint('Every rule requires two or more signaled requests and at least medium severity from the same IP within the evaluation window.'),
+      div('rule-grid',field('Logic','Match',a.Logic,'text',[['AND','All conditions'],['OR','Any condition']]),timeChoice('Window','Evaluation window',a.Window,3600)),
+      conditions,add,
+      node('h3',{},'Response'),
+      div('rule-grid',mode,timeChoice('Duration','Block duration',a.Duration,365*86400)),explanation,
+      field('Notify','Notify on a match',a.Notify,'checkbox'),limits),
+    div('editor-footer',error,cancel,save));
+  dialog.oncancel=e=>{if(save.disabled)e.preventDefault();};
+  dialog.onclose=()=>dialog.remove();
+  form.addEventListener('invalid',e=>{if(limits.contains(e.target))limits.open=true;},true);
+  form.addEventListener('input',e=>{
+    const input=e.target;
+    if(input.labels?.length)delete input.labels[0].dataset.error;
+    if(input.matches('input[type=text]')){
+      const max=input.maxLength;
+      input.setCustomValidity(new TextEncoder().encode(input.value).length>max?'Shorten this value to '+max+' bytes or fewer.':'');
+    }
+    error.textContent='';
+  });
+  form.addEventListener('focusout',e=>{
+    const input=e.target;
+    if(input.matches('input,select')&&input.willValidate&&!input.validity.valid){
+      input.labels[0].dataset.error=input.validationMessage;
+    }
+  });
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const v=new FormData(form);
+    const rule={...a,...selectedScope(v.get('Scope')),Name:v.get('Name').trim(),Logic:v.get('Logic'),
+      Enabled:v.get('Mode')!=='off',DryRun:v.get('Mode')!=='live',Notify:v.has('Notify'),
+      Hourly:Number(v.get('Hourly')),Daily:Number(v.get('Daily'))};
+    for(const key of ['Duration','Window','Cooldown'])rule[key]=Number(v.get(key+'Seconds')??v.get(key));
+    rule.Conditions=[...conditions.children].map(row=>({
+      Field:row.querySelector('[name=Field]').value,Value:row.querySelector('[name=Value]')?.value||'',
+      Minimum:Number(row.querySelector('[name=Minimum]')?.value||0)
+    }));
+    error.textContent='';
+    save.textContent='Saving…';
+    save.disabled=cancel.disabled=true;
+    form.querySelector('.editor-body').inert=true;
+    try{
+      const saved=await data('firewall/rules',{},'POST',rule);
+      dialog.close();
+      commit(saved);
+    }catch(err){error.textContent=err.message;}
+    finally{
+      save.textContent=current?'Save rule':'Create rule';
+      save.disabled=cancel.disabled=false;
+      form.querySelector('.editor-body').inert=false;
+      if(dialog.open)save.focus({preventScroll:true});
+    }
+  };
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+}
+function automationPanel(rules,result,activity,refreshStatus){
+  const scopes=result.Scopes||[],status=node('p',{role:'status'}),list=div('rule-list');
+  const create=btn('New rule',()=>edit(null));
+  create.className='primary';
+  function edit(rule){
+    ruleEditor(rule,result,saved=>{
+      if(rule)Object.assign(rule,saved);
+      else rules.push(saved);
+      render(saved.Name+' saved.');
+      if(rule)list.children[rules.indexOf(rule)].querySelector('button').focus({preventScroll:true});
     });
-    await data('firewall/rules',{},'POST',rule);location.assign(url('firewall',{tab:'automation'}));
-  },'Rule saved.');
-  const status=node('p',{role:'status'});
-  return panel('Automation rules',hint('Rules require repeated local signals and at least medium severity. Start with a dry run to review matches.'),
-    table('Automation rules',['Name','Mode','Scope','Actions'],rules.map(r=>[r.Name,!r.Enabled?'Disabled':r.DryRun?'Dry run':'Can block',
-      scopeLabel(scopes.find(s=>s.ID===r.Scope)||{Kind:r.Kind,ID:r.Scope}),div('controls',go('Edit','firewall',{tab:'automation',rule:r.ID}),btn('Delete',async()=>{
+  }
+  function render(message){
+    status.textContent=message;
+    refreshStatus();
+    create.disabled=!scopes.length||rules.length>=16;
+    list.replaceChildren(...rules.map(r=>{
+      const scope=scopes.find(s=>s.Kind===r.Kind&&s.ID===r.Scope);
+      const remove=btn('Delete',async()=>{
         if(!confirm('Delete automation rule '+r.Name+'?'))return;
-        try{await data('firewall/rules',{},'DELETE',{ID:r.ID});location.assign(url('firewall',{tab:'automation'}));}catch(e){status.textContent=e.message;}
-      }))])),status,form);
+        remove.disabled=true;
+        try{
+          await data('firewall/rules',{},'DELETE',{ID:r.ID});
+          rules.splice(rules.indexOf(r),1);
+          render(r.Name+' deleted.');
+          create.focus({preventScroll:true});
+        }catch(e){status.textContent=e.message;remove.disabled=false;}
+      });
+      remove.className='quiet danger';
+      const change=btn('Edit',()=>edit(r));
+      change.disabled=!scopes.length;
+      return div('rule-item',div('',node('strong',{},r.Name),hint(scope?scopeLabel(scope):'Scope no longer managed')),
+        node('span',{},r.Conditions.length===1?conditionTypes[r.Conditions[0].Field]:r.Conditions.length+' conditions'),
+        node('strong',{class:r.Enabled&&!r.DryRun?'bad':''},!r.Enabled?'Disabled':r.DryRun?'Dry run':'Can block'),div('controls',change,remove));
+    }));
+    if(!scopes.length)list.append(node('p',{class:'hint'},'To create a rule, ',link('choose a managed Cloudflare account or zone',url('settings')+'#cloudflare'),'.'));
+    else if(!rules.length)list.append(hint('No rules yet. Start with a dry run to see which IPs match before you allow blocking.'));
+    else if(rules.length>=16)list.append(hint('All 16 rules are in use. Delete a rule to make room for another.'));
+  }
+  render('');
+  if(state.rule){
+    const current=rules.find(r=>r.ID===Number(state.rule));
+    delete state.rule;
+    history.replaceState(null,'',url('firewall',state));
+    if(current&&scopes.length)queueMicrotask(()=>edit(current));
+  }
+  return node('section',{},div('section-row',node('h2',{},'Automation rules'),create),
+    hint(activity.Automation?'Automatic evaluation is on.':'Automatic evaluation is paused. You can still preview enabled rules.'),list,status);
 }
 function firewallPagination(more){
   const offset=Number(state.offset||0);
@@ -1259,6 +1517,7 @@ function evaluationResults(items){
 function automationPreview(activity){
   const output=div(''), address=field('ip','IP address',state.preview);
   const input=address.querySelector('input');
+  input.placeholder='e.g. 192.0.2.15';
   input.required=true;
   const lookup=btn('Look up with AbuseIPDB',async()=>{
     if(!input.reportValidity())return;
@@ -1271,17 +1530,21 @@ function automationPreview(activity){
     finally{lookup.disabled=false;}
   });
   lookup.disabled=!activity.ReputationConfigured;
-  const form=node('form',{},address,div('controls filter-actions',submit('Preview rules'),lookup),output);
+  const form=node('form',{},div('preview-row',address,div('controls',submit('Preview rules'),lookup)),output);
   bind(form,async values=>{
     output.replaceChildren(evaluationResults([await data('firewall/automation-preview',{ip:values.get('ip').trim()})]));
   },'');
   return panel('Preview an IP',hint('Preview uses retained traffic and cached reputation. A lookup sends the IP to AbuseIPDB. Both actions leave Cloudflare rules untouched.'),form);
 }
 function automationControls(result,activity,rules,emergency,cleanup){
-  const enabled=rules.filter(rule=>rule.Enabled);
-  const available=enabled.filter(rule=>scopedRule(rule,result.Scopes));
-  const status=!activity.Automation?'Paused':available.length===0?'No enabled rules with a managed scope':
-    available.some(rule=>!rule.DryRun)?'Blocking enabled by rule':'Dry run only';
+  function evaluationStatus(){
+    const enabled=rules.filter(rule=>rule.Enabled);
+    const available=enabled.filter(rule=>scopedRule(rule,result.Scopes));
+    return !activity.Automation?'Paused':available.length===0?'No enabled rules with a managed scope':
+      available.some(rule=>!rule.DryRun)?'Blocking enabled by rule':'Dry run only';
+  }
+  const summary=node('span');
+  const ruleList=automationPanel(rules,result,activity,()=>{summary.textContent=evaluationStatus();});
   const form=node('form',{},div('fields',
     field('Automation','Evaluate rules automatically',activity.Automation,'checkbox'),
     field('AutoReputation','Look up suspicious public IPs with AbuseIPDB',activity.AutoReputation,'checkbox')),
@@ -1291,15 +1554,15 @@ function automationControls(result,activity,rules,emergency,cleanup){
     await data('firewall/automation',{},'POST',{Automation:values.has('Automation'),AutoReputation:values.has('AutoReputation')});
     await firewallPage();
   },'Automation controls saved.');
-  return panel('Automation controls',facts({
-    'Rule evaluation':status,
-    'Automatic AbuseIPDB lookups':!activity.ReputationConfigured?'API key required':activity.AutoReputation?'Enabled':'Paused',
+  return [ruleList,panel('Automation controls',div('automation-state',facts({
+    'Rule evaluation':summary,
+    'AbuseIPDB lookups':!activity.ReputationConfigured?'API key required':activity.AutoReputation?'Enabled':'Paused',
     'Cloudflare enforcement':result.Configured?'Managed scopes configured':'Cloudflare token and a managed scope required'
-  }),hint('New local security signals queue recent suspicious public IPs. A live rule needs at least two signaled requests and medium or higher severity. An AbuseIPDB condition can add a reputation threshold.'),
+  })),hint('New security signals trigger evaluation for suspicious public IPs. Automatic lookups send those IPs to AbuseIPDB.'),
   activity.EncryptionReady?form:hint('Configure the firewall encryption key to save automation controls.'),
   result.CleanupPending&&hint('Automated block cleanup is in progress. See the audit history and synchronization status for results.'),
   div('controls',activity.Automation&&emergency,!activity.Automation&&result.Configured&&cleanup,
-    go('Execution history','firewall',{tab:'executions'})));
+    go('Execution history','firewall',{tab:'executions'})))];
 }
 function scopedRule(rule,scopes){
   return (scopes||[]).some(scope=>scope.Kind===rule.Kind&&scope.ID===rule.Scope);
@@ -1326,12 +1589,13 @@ async function firewallPage(){
   if(tab==='trusted'){mount(...top,trustedPanel(await data('firewall/trusted')));return;}
   if(tab==='automation'){
     const [activity,rules]=await Promise.all([data('firewall/automation',{exclude:state.exclude}),data('firewall/rules')]);
-    mount(...top,automationControls(result,activity,rules,emergency,cleanup),automationPreview(activity),
+    const health=top.pop();
+    mount(...top,...automationControls(result,activity,rules,emergency,cleanup),automationPreview(activity),
       panel('Recent automatic evaluations',
         hint(count(activity.Queued)+' queued · '+count(activity.Dropped)+' skipped while the queue or worker was busy since restart. Shows up to 25 recent evaluations.'),
         act('Refresh evaluations',firewallPage),
         activity.Items.length?evaluationResults(activity.Items):hint('No recent automatic evaluations for this view.')),
-      automationPanel(rules,scopes));return;
+      health);return;
   }
   if(tab==='audit'||tab==='executions'){
     const r=await data('firewall/'+tab,{offset:state.offset,exclude:state.exclude});
