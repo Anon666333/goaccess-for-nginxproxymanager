@@ -199,32 +199,51 @@ function filterValues(form,values){
   return next;
 }
 function savedFilters(){
-  const legacy=Object.keys(views).flatMap(page=>readStorage(localStorage,savedFiltersKey+':'+page,[])
-    .map(item=>({...item,values:sharedValues(item.values,page)})));
-  const read=()=>readStorage(localStorage,savedFiltersKey,legacy);
+  let items=[];
   const fields=[['exclude','Exclude IPs and CIDRs (comma-separated)'],...requestFields.filter(([key])=>key!=='sort'),
     ...sharedFilterKeys.filter(key=>!['exclude','target_search'].includes(key)&&!requestFields.some(([name])=>name===key))
       .map(key=>[key,filterLabel(key),key==='ack'?[['','Any'],['false','Open'],['true','Acknowledged']]:undefined])];
   const select=node('select',{'aria-label':'Saved filters'});
   const status=node('p',{role:'status',class:'hint'});
-  const items=read();
-  if(items.length&&localStorage.getItem(savedFiltersKey)===null){
-    try{localStorage.setItem(savedFiltersKey,JSON.stringify(items));}catch{}
-  }
   const apply=btn('Apply saved filter',()=>{
-    const saved=read().find(item=>item.id===select.value);
+    const saved=items.find(item=>item.id===select.value);
     if(saved)applyDashboardFilters(saved.values,saved.id);
   });
   const edit=btn('Edit saved filter',()=>{
-    const saved=read().find(item=>item.id===select.value);
+    const saved=items.find(item=>item.id===select.value);
     if(saved)open(saved,saved.values);
   });
   function update(id){
-    select.replaceChildren(node('option',{value:''},'Saved filters'),...read().map(item=>node('option',{value:item.id},item.name)));
+    select.replaceChildren(node('option',{value:''},'Saved filters'),...items.map(item=>node('option',{value:item.id},item.name)));
     select.value=id||'';
     select.onchange();
   }
   select.onchange=()=>{apply.disabled=edit.disabled=!select.value;};
+  const refresh=async id=>{
+    items=await data('saved-filters');
+    update(id);
+  };
+  async function load(){
+    try{
+      const legacyKeys=Object.keys(views).map(page=>savedFiltersKey+':'+page);
+      const legacy=readStorage(localStorage,savedFiltersKey,null)??Object.keys(views).flatMap(page=>
+        readStorage(localStorage,savedFiltersKey+':'+page,[]).map(item=>({...item,values:sharedValues(item.values,page)})));
+      await refresh(active.preset);
+      if(!legacy.length)return;
+      const existing=new Set(items.map(item=>item.id));
+      let pending=false;
+      for(const item of legacy){
+        if(existing.has(item.id))continue;
+        try{await data('saved-filters',{},'POST',item);}
+        catch{pending=true;}
+      }
+      if(!pending){
+        for(const key of [savedFiltersKey,...legacyKeys])localStorage.removeItem(key);
+      }
+      await refresh(active.preset);
+      status.textContent=pending?'Some filters could not be imported. Their browser copies were kept.':'Browser filters imported.';
+    }catch(e){status.textContent=e.message;}
+  }
   function open(saved,values){
     const name=field('name','Filter name',saved?.name);
     name.querySelector('input').required=true;
@@ -238,40 +257,41 @@ function savedFilters(){
     const feedback=node('p',{role:'status',class:'hint'});
     const dialog=node('dialog',{class:'filter-dialog','aria-label':dialogTitle},node('h2',{},dialogTitle));
     const cancel=btn('Cancel',()=>dialog.close());
-    const commit=(remove=false)=>{
+    const save=submit(saved?'Save changes':'Save filter');
+    const removeButton=saved&&btn('Delete saved filter',()=>{
+      if(confirm('Delete the saved filter “'+saved.name+'”?'))commit(true);
+    });
+    const id=saved?.id||String(Date.now())+'-'+Math.random().toString(36).slice(2);
+    const commit=async(remove=false)=>{
+      save.disabled=true;
+      if(removeButton)removeButton.disabled=true;
       try{
-        const items=read();
-        const id=saved?.id||String(Date.now())+'-'+Math.random().toString(36).slice(2);
         if(remove){
-          localStorage.setItem(savedFiltersKey,JSON.stringify(items.filter(item=>item.id!==id)));
+          await data('saved-filters',{id},'DELETE');
           if(active.preset===id)rememberFilters(active.values);
         }else{
           const filterName=name.querySelector('input').value.trim();
           if(!filterName){feedback.textContent='Enter a filter name.';return;}
-          if(!saved&&items.length>=30){feedback.textContent='Delete a saved filter before adding another.';return;}
           const updated={id,name:filterName,values:filterValues(criteria,values)};
-          const index=items.findIndex(item=>item.id===id);
-          if(index===-1)items.push(updated);
-          else items[index]=updated;
-          localStorage.setItem(savedFiltersKey,JSON.stringify(items));
+          await data('saved-filters',{},saved?'PUT':'POST',updated);
         }
+        await refresh(remove?'':id);
         dialog.close();
-        update(remove?'':id);
-        status.textContent=remove?'Saved filter deleted.':'Filter saved in this browser.';
-      }catch{feedback.textContent='The browser could not save this change.';}
+        status.textContent=remove?'Saved filter deleted.':'Filter saved.';
+      }catch(e){feedback.textContent=e.message;}
+      finally{save.disabled=false;if(removeButton)removeButton.disabled=false;}
     };
     criteria.prepend(name);
     name.querySelector('input').name='saved_filter_name';
-    criteria.append(div('controls',submit(saved?'Save changes':'Save filter'),cancel,saved&&btn('Delete saved filter',()=>{
-      if(confirm('Delete the saved filter “'+saved.name+'”?'))commit(true);
-    })),feedback);
+    criteria.append(div('controls',save,cancel,removeButton),feedback);
     criteria.onsubmit=event=>{event.preventDefault();commit();};
     dialog.append(criteria);
     dialog.addEventListener('close',()=>dialog.remove());
     document.body.append(dialog);
     dialog.showModal();
   }
-  update(active.preset);
+  update();
+  load();
   return div('saved-filters',div('controls',select,apply,edit,btn('Save filter',()=>{
     const context=requestContext();
     if(state.list!=='1'&&view==='visitors')delete context.ip;

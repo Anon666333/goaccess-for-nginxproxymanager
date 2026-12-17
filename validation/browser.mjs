@@ -141,6 +141,16 @@ try{
   await visible(page.getByRole('dialog',{name:'Edit saved filter'}).getByLabel('Country code',{exact:true}));
   assert.equal(await page.getByRole('dialog',{name:'Edit saved filter'}).getByLabel('Chart interval',{exact:true}).inputValue(),'1d');
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(await page.evaluate(()=>localStorage.getItem('goaccess-saved-filters:analytics')),null);
+  const newProfile=await browser.newContext({httpCredentials:auth});
+  const sharedPage=await newProfile.newPage();
+  await sharedPage.goto(base+'/investigate/requests');
+  const sharedSelect=sharedPage.getByLabel('Saved filters',{exact:true});
+  await sharedSelect.selectOption({label:'Prior filter'});
+  await sharedSelect.selectOption({label:'Successful'});
+  await sharedPage.getByRole('button',{name:'Apply saved filter',exact:true}).click();
+  await visible(sharedPage.getByRole('link',{name:'HTTP status · 200 ×',exact:true}));
+  await newProfile.close();
   await go('/investigate/requests');
   const exclusionLabel='Exclude IPs and CIDRs (comma-separated)';
   const moreFilters=page.locator('.more-filters');

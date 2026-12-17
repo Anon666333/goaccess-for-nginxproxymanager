@@ -1,5 +1,10 @@
 # Traffic Monitor release notes
 
+## 0.4.7
+
+- Store saved filters in the GoAccess data volume so dashboard operators can use them across browsers and service restarts.
+- Import existing browser presets when that browser opens the updated dashboard.
+
 ## 0.4.6
 
 - Make saved filters available throughout the dashboard and migrate existing per-screen filters into the shared list.

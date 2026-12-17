@@ -137,6 +137,9 @@ func (s *Store) initialize() error {
 			return err
 		}
 	}
+	if _, err := s.writer.Exec(savedFiltersSchema); err != nil {
+		return err
+	}
 	var config string
 	err := s.writer.QueryRow("SELECT body FROM config WHERE id=1").Scan(&config)
 	if err == nil {

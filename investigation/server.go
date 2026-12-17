@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.4.6"
+const version = "0.4.7"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
@@ -155,6 +155,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(route, "firewall/") {
 		s.serveFirewall(w, r, route, operator, clean(actor, 100))
+		return
+	}
+	if route == "saved-filters" {
+		if !operator {
+			fail(w, 403, "Operator access required")
+			return
+		}
+		s.serveSavedFilters(w, r)
 		return
 	}
 	if write {

@@ -1,4 +1,4 @@
-# GoAccess Traffic Monitor 0.4.6
+# GoAccess Traffic Monitor 0.4.7
 
 Traffic Monitor adds a retained request history and passive security investigations to GoAccess for Nginx Proxy Manager. Overview and Analytics query the retained request index directly. GoAccess 1.12 continues to serve the standalone `/analytics/` compatibility path and optional `/redirection/` and `/error/` reports.
 
@@ -56,7 +56,7 @@ The [upstream configuration reference](../README.md#additional-environment-infor
 
 **Security** groups signals by recorded IP, service, and rule and lets an operator open the supporting request and acknowledge the group. A group records the detection timestamp, its first and last matching activity, and the occurrence count. New activity after an idle cooldown can reopen an acknowledged group. Rules cover repeated 401/403/404 responses, failed POST activity around an authentication route, endpoint diversity near failed responses, known-sensitive paths, high request rates, unique endpoint/service count, scanner-like agent strings, unusual methods, and watchlist matches. These signals describe observations that warrant investigation. Watchlist kinds support an exact IP, CIDR, and glob patterns for domains, paths, and user agents. Watches match new indexed requests. Editing or creating a watch does not rescan history.
 
-Open a visitor or service to view its profile. The profile selection is temporary. Filters you explicitly apply follow you through the dashboard, and each view uses the criteria relevant to its data. Use **Save filter** in the dashboard toolbar to name a set of criteria. Select a saved filter to apply, edit, or delete it from any dashboard screen. Saved filters stay in the current browser, including filters saved in earlier versions.
+Open a visitor or service to view its profile. The profile selection is temporary. Filters you explicitly apply follow you through the dashboard, and each view uses the criteria relevant to its data. Use **Save filter** in the dashboard toolbar to name a set of criteria. Select a saved filter to apply, edit, or delete it from any dashboard screen. Saved filters are shared by dashboard operators and stored in the SQLite data volume. They survive restarts and are available from other browsers that connect to the same GoAccess instance. GoAccess imports older browser presets when that browser next opens the dashboard. The active selection is tracked per tab.
 
 ## Firewall integration
 
