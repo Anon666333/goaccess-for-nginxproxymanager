@@ -1,5 +1,9 @@
 # Traffic Monitor release notes
 
+## 0.3.2
+
+- Fixed the legacy test-all endpoint so it tracks results by stable event ID after delivery history is pruned.
+
 ## 0.3.1
 
 - Pinned the release BuildKit and QEMU images to Docker Hub-verified digests pulled from the public registry cache. This addresses Docker Hub authorization and rate-limit failures during multi-architecture publication.

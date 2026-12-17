@@ -452,10 +452,6 @@ func (n *Notifier) testAll(ctx context.Context, e Event) error {
 		return err
 	}
 	defer tx.Rollback()
-	var prior int64
-	if err = tx.QueryRowContext(ctx, "SELECT coalesce(max(id),0) FROM webhook_deliveries").Scan(&prior); err != nil {
-		return err
-	}
 	kind, body := securityWebhook(e, true)
 	count, err := n.enqueue(ctx, tx, kind, 3, body, "")
 	if err != nil {
@@ -463,6 +459,10 @@ func (n *Notifier) testAll(ctx context.Context, e Event) error {
 	}
 	if count == 0 {
 		return errors.New("configure a destination or wait for space in the webhook queue")
+	}
+	var eventID string
+	if err = tx.QueryRowContext(ctx, "SELECT event_id FROM webhook_deliveries WHERE id=last_insert_rowid()").Scan(&eventID); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -472,7 +472,7 @@ func (n *Notifier) testAll(ctx context.Context, e Event) error {
 	defer ticker.Stop()
 	for {
 		var delivered, failed int64
-		err = n.db.reader.QueryRowContext(ctx, "SELECT count(*) FILTER(WHERE state='delivered'),count(*) FILTER(WHERE state='failed') FROM webhook_deliveries WHERE kind='test' AND id>? AND id<=?", prior, prior+count).Scan(&delivered, &failed)
+		err = n.db.reader.QueryRowContext(ctx, "SELECT count(*) FILTER(WHERE state='delivered'),count(*) FILTER(WHERE state='failed') FROM webhook_deliveries WHERE kind='test' AND event_id=?", eventID).Scan(&delivered, &failed)
 		if err != nil {
 			return errors.New("test delivery result is unavailable")
 		}

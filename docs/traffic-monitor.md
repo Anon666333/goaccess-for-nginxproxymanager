@@ -1,4 +1,4 @@
-# GoAccess Traffic Monitor 0.3.1
+# GoAccess Traffic Monitor 0.3.2
 
 Traffic Monitor adds a retained request history and passive security investigations to GoAccess for Nginx Proxy Manager. Overview and Analytics query the retained request index directly. GoAccess 1.12 continues to serve the standalone `/analytics/` compatibility path and optional `/redirection/` and `/error/` reports.
 

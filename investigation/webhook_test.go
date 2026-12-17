@@ -266,3 +266,37 @@ func TestImportExistingWebhookDestinationsOnce(t *testing.T) {
 		t.Fatal("environment import restored a deleted UI destination")
 	}
 }
+func TestLegacyWebhookTestAfterDeliveryHistoryDeletion(t *testing.T) {
+	i, _, _ := setupIngest(t)
+	n, err := openNotifier(i.db, i.metrics, "https://hooks.example.test/test", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = i.db.writer.Exec(`INSERT INTO webhook_deliveries(id,destination,event_id,kind,payload,created,due,updated)
+		SELECT 500,id,'old-event','security','{}',1,1,1 FROM webhook_destinations; DELETE FROM webhook_deliveries`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- n.testAll(ctx, Event{}) }()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err = <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		case <-ticker.C:
+			// Simulate successful delivery after insertion. The Docker test
+			// exercises the actual outbound HTTP path.
+			if _, err = i.db.writer.ExecContext(ctx, "UPDATE webhook_deliveries SET state='delivered' WHERE state='queued' AND kind='test'"); err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("test delivery did not resolve")
+		}
+	}
+}

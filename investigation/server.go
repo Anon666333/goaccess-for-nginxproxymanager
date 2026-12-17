@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.3.1"
+const version = "0.3.2"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
