@@ -22,6 +22,8 @@ Automation is disabled by default. First create a rule in **Firewall → Automat
 
 Use **Execution history** to review dry-run matches and rule reasons. **Disable automation** stops evaluation and future automated writes once the current operation releases the firewall worker. **Remove automated blocks** queues removal of GoAccess-owned automated rules after confirmation. Review the audit and synchronization status for progress. A trusted entry protects future operations. To remove an existing block, use its explicit unblock action or the Cloudflare console.
 
+On **Firewall → Automation**, turn rule evaluation and automatic AbuseIPDB lookups on or off independently. The page shows whether enabled rules can attempt Cloudflare blocks and summarizes recent automatic evaluations, including skipped rules and provider errors. Recent evaluations and queue counters reset when the process restarts. Matches and block attempts remain in **Execution history**. Use **Preview an IP** to check retained evidence, cached reputation, rule conditions and limits without changing Cloudflare rules. Use **Look up with AbuseIPDB** to refresh reputation when the cache has no fresh score and then preview again.
+
 ## AbuseIPDB and upstream activity
 
 Create an API key in your [AbuseIPDB account](https://www.abuseipdb.com/account/api) and enter it in Settings. Set the cache age and daily lookup budget within your plan's quota. Manual lookups reuse unexpired cache entries. Automatic lookups for suspicious public IPs are opt-in and disclose the address to AbuseIPDB. The lookup sends the IP and a 90-day report window. API quota pauses follow AbuseIPDB rate-limit headers. Reputation output includes confidence, report count, last report and lookup time. Reputation can supplement local evidence when evaluating a rule. [AbuseIPDB API](https://docs.abuseipdb.com/)
@@ -42,6 +44,8 @@ All paths below live under `/api/v1/firewall`. Grant the integration credential 
 | GET / POST `/reputation` | firewall:read / firewall:write | GET `ip` returns the cache. POST `{"Target":"8.8.8.8"}` requests a lookup when needed. |
 | GET / POST / DELETE `/trusted` | firewall:read / firewall:write | POST accepts `Target` and `Reason`. DELETE accepts `Target`. |
 | GET `/rules`, `/executions` | firewall:read | Automation rules and execution history. Use `offset` for history. |
+| GET `/automation` | firewall:read | Automation controls, queue counters and up to 25 recent automatic evaluations since restart. |
+| GET `/automation-preview` | firewall:read | `ip` previews rule outcomes using retained evidence and cached reputation. |
 | GET `/audit` | firewall:read | Audit entries, paginated in increments of 100 with `offset`. |
 | GET `/health` | firewall:read | Configured scopes, last verified time, errors, automation and cleanup status. |
 | GET `/activity` | firewall:read | `scope` is a managed zone ID. Requires upstream activity to be enabled. |

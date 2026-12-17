@@ -55,6 +55,9 @@ type firewall struct {
 	wake           chan struct{}
 	detections     chan string
 	observe        atomic.Bool
+	evaluationMu   sync.Mutex
+	evaluations    []automationEvaluation
+	dropped        atomic.Uint64
 }
 
 func newFirewall(db *Store, notify *Notifier) *firewall {

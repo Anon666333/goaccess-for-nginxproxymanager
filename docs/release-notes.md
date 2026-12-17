@@ -1,5 +1,10 @@
 # Traffic Monitor release notes
 
+## 0.4.5
+
+- Keep visitor and service drill-downs scoped to the investigation and add named filters that can be saved, edited, and reused in the same browser.
+- Add Firewall automation controls, recent evaluation outcomes, and a preview for individual IPs.
+
 ## 0.4.4
 
 - Use neutral slate surfaces and blue accents in both themes, with stronger contrast for text, controls, and keyboard focus.

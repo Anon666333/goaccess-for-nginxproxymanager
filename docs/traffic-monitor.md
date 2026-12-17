@@ -1,4 +1,4 @@
-# GoAccess Traffic Monitor 0.4.4
+# GoAccess Traffic Monitor 0.4.5
 
 Traffic Monitor adds a retained request history and passive security investigations to GoAccess for Nginx Proxy Manager. Overview and Analytics query the retained request index directly. GoAccess 1.12 continues to serve the standalone `/analytics/` compatibility path and optional `/redirection/` and `/error/` reports.
 
@@ -55,6 +55,8 @@ The [upstream configuration reference](../README.md#additional-environment-infor
 **Live Activity** uses SSE to signal committed data and fetches a bounded current page. Use Pause, choose a refresh interval, or open a request's details. **Requests** combines URL filters and provides a bounded streamed CSV export. **Visitors** and **Services** show retained totals, breakdowns, and request history. Recently seen visitors are estimated from retained source addresses within the active window. The directory, request filters, and event views have shareable URLs. Enter comma-separated IPv4 or IPv6 addresses and CIDRs in **Exclude IPs and CIDRs** to hide them throughout an investigation. Remove individual exclusions from the filter chips. Stored requests and security events remain available when you remove the filters.
 
 **Security** groups signals by recorded IP, service, and rule and lets an operator open the supporting request and acknowledge the group. A group records the detection timestamp, its first and last matching activity, and the occurrence count. New activity after an idle cooldown can reopen an acknowledged group. Rules cover repeated 401/403/404 responses, failed POST activity around an authentication route, endpoint diversity near failed responses, known-sensitive paths, high request rates, unique endpoint/service count, scanner-like agent strings, unusual methods, and watchlist matches. These signals describe observations that warrant investigation. Watchlist kinds support an exact IP, CIDR, and glob patterns for domains, paths, and user agents. Watches match new indexed requests. Editing or creating a watch does not rescan history.
+
+Open a visitor or service to view its profile. Main navigation opens each view without carrying the profile's IP or domain along. Explicit IP exclusions continue across views. In the filter controls, choose **Save filter** to name the current criteria. Select a saved filter to apply it or use **Edit saved filter** to change its name and criteria or delete it. Saved filters are available on the page where they were created and stay in the current browser.
 
 ## Firewall integration
 

@@ -37,7 +37,7 @@ const navGroups=[
 ];
 navigation.append(...navGroups.map(([label,keys])=>node('div',{class:'nav-group'},
   node('span',{class:'nav-label'},label),keys.map(key=>node('a',{
-    href:url(key,key===view?state:['settings','firewall','watchlist'].includes(key)?{}:requestContext()),
+    href:url(key),
     'aria-current':key===view?'page':null
   },views[key])))));
 navToggle.onclick=()=>navToggle.setAttribute('aria-expanded',String(navToggle.getAttribute('aria-expanded')==='false'));
@@ -127,14 +127,96 @@ function field(key,label,value='',type='text',choices){
   return node('label',{},label,input);
 }
 function local(value){if(!value)return '';const d=new Date(value);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
-function filters(fields,extra={},visibleKeys=null){
-  fields=[['exclude','Exclude IPs and CIDRs (comma-separated)'],...fields];
-  const inputs=fields.map(([key,label,choices])=>{
-    const isDate=key==='from'||key==='to';
-    const input=key==='exclude'?node('label',{},label,node('input',{name:key,value:state.exclude,maxlength:2048})):
-      field(key,label,isDate?local(state[key]):key==='search'?state[key]||state.target_search:state[key],isDate?'datetime-local':'text',choices);
-    return [key,input];
+function filterInput([key,label,choices],values){
+  if(key==='exclude')return node('label',{},label,node('input',{name:key,value:values.exclude,maxlength:2048}));
+  if(key==='from'||key==='to')return field(key,label,local(values[key]),'datetime-local');
+  return field(key,label,values[key],'text',choices);
+}
+function filterValues(form,values){
+  const next={...values};
+  for(const [key,raw] of new FormData(form)){
+    const value=raw.trim();
+    delete next[key];
+    if(key==='search')delete next.target_search;
+    if(!value||key==='saved_filter_name')continue;
+    if(key==='exclude')next[key]=exclusionValues(value).join(',');
+    else if(key==='from'||key==='to')next[key]=local(values[key])===value?values[key]:new Date(value).toISOString();
+    else next[key]=value;
+  }
+  return next;
+}
+function savedFilters(fields,form,initial,extra){
+  const storageKey='goaccess-saved-filters:'+view;
+  const read=()=>{
+    try{return JSON.parse(localStorage.getItem(storageKey))||[];}catch{return [];}
+  };
+  const select=node('select',{'aria-label':'Saved filters'});
+  const status=node('p',{role:'status',class:'hint'});
+  const apply=btn('Apply saved filter',()=>{
+    const saved=read().find(item=>item.id===select.value);
+    if(saved)location.assign(url(view,{exclude:null,...saved.values,...extra}));
   });
+  const edit=btn('Edit saved filter',()=>{
+    const saved=read().find(item=>item.id===select.value);
+    if(saved)open(saved,saved.values);
+  });
+  function update(id){
+    select.replaceChildren(node('option',{value:''},'Saved filters'),...read().map(item=>node('option',{value:item.id},item.name)));
+    select.value=id||'';
+    select.onchange();
+  }
+  select.onchange=()=>{apply.disabled=edit.disabled=!select.value;};
+  function open(saved,values){
+    const name=field('name','Filter name',saved?.name);
+    name.querySelector('input').required=true;
+    name.querySelector('input').maxLength=80;
+    const editorFields=[...fields,...Object.keys(values).filter(key=>!fields.some(([k])=>k===key))
+      .map(key=>[key,filterLabel(key)])];
+    const criteria=node('form',{},div('fields',editorFields.map(field=>filterInput(field,values))));
+    const dialogTitle=saved?'Edit saved filter':'Save filter';
+    const feedback=node('p',{role:'status',class:'hint'});
+    const dialog=node('dialog',{class:'filter-dialog','aria-label':dialogTitle},node('h2',{},dialogTitle));
+    const cancel=btn('Cancel',()=>dialog.close());
+    const commit=(remove=false)=>{
+      try{
+        const items=read();
+        const id=saved?.id||String(Date.now())+'-'+Math.random().toString(36).slice(2);
+        if(remove){
+          localStorage.setItem(storageKey,JSON.stringify(items.filter(item=>item.id!==id)));
+        }else{
+          const filterName=name.querySelector('input').value.trim();
+          if(!filterName){feedback.textContent='Enter a filter name.';return;}
+          if(!saved&&items.length>=30){feedback.textContent='Delete a saved filter before adding another.';return;}
+          const updated={id,name:filterName,values:filterValues(criteria,values)};
+          const index=items.findIndex(item=>item.id===id);
+          if(index===-1)items.push(updated);
+          else items[index]=updated;
+          localStorage.setItem(storageKey,JSON.stringify(items));
+        }
+        dialog.close();
+        update(remove?'':id);
+        status.textContent=remove?'Saved filter deleted.':'Filter saved in this browser.';
+      }catch{feedback.textContent='The browser could not save this change.';}
+    };
+    criteria.prepend(name);
+    name.querySelector('input').name='saved_filter_name';
+    criteria.append(div('controls',submit(saved?'Save changes':'Save filter'),cancel,saved&&btn('Delete saved filter',()=>{
+      if(confirm('Delete the saved filter “'+saved.name+'”?'))commit(true);
+    })),feedback);
+    criteria.onsubmit=event=>{event.preventDefault();commit();};
+    dialog.append(criteria);
+    dialog.addEventListener('close',()=>dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+  update();
+  return div('saved-filters',div('controls',select,apply,edit,btn('Save filter',()=>open(null,filterValues(form,initial)))),status);
+}
+function filters(fields,extra={},visibleKeys=null){
+  const canSave=fields.length>0&&['overview','analytics','requests','live','visitors','services','security'].includes(view);
+  fields=[['exclude','Exclude IPs and CIDRs (comma-separated)'],...fields];
+  const current={...state,search:state.search||state.target_search};
+  const inputs=fields.map(spec=>[spec[0],filterInput(spec,current)]);
   const primary=inputs.filter(([key])=>!visibleKeys||visibleKeys.includes(key));
   const advanced=inputs.filter(([key])=>visibleKeys&&!visibleKeys.includes(key));
   const selected=advanced.filter(([key])=>state[key]&&!(key==='sort'&&state[key]==='newest')).length;
@@ -143,18 +225,9 @@ function filters(fields,extra={},visibleKeys=null){
   const f=node('form',{},controls,div('controls filter-actions',submit('Apply filters'),go('Clear',view,{...extra,exclude:null})));
   f.onsubmit=(event)=>{
     event.preventDefault();
-    const next={...requestContext(),...extra};
-    for(const [key,value] of new FormData(f)){
-      delete next[key];
-      if(key==='search')delete next.target_search;
-      if(!value)continue;
-      if(key==='exclude')next[key]=exclusionValues(value).join(',');
-      else if(key==='from'||key==='to')next[key]=local(state[key])===value?state[key]:new Date(value).toISOString();
-      else next[key]=value.trim();
-    }
-    location.assign(url(view,next));
+    location.assign(url(view,{exclude:null,...filterValues(f,{...requestContext(),...extra})}));
   };
-  return f;
+  return canSave?div('',f,savedFilters(fields,f,requestContext(),extra)):f;
 }
 const requestFields=[['search','Target contains'],['ip','Source IP'],['cidr','CIDR range'],['service','Domain'],['endpoint','Endpoint'],
   ['method','Method'],['status','HTTP status'],['category','Status class',[['','Any'],...Array.from({length:5},(_,i)=>[i+1,(i+1)+'xx'])]],
@@ -168,18 +241,19 @@ const requestFields=[['search','Target contains'],['ip','Source IP'],['cidr','CI
   ['from','From (local time)'],['to','To (local time)'],['sort','Sort by',[['newest','Newest'],['oldest','Oldest'],['size','Largest transfer'],['status','HTTP status']]]];
 const exclusionValues=value=>String(value||'').split(',').map(v=>v.trim()).filter(Boolean);
 const quickRequestFilters=['search','ip','service','status'];
+const filterLabel=key=>({target_search:'Target contains',directory_search:'Search',rule:'Rule',ack:'Acknowledgement',origin:'Origin'})[key]||
+  requestFields.find(([name])=>name===key)?.[1]||labels[key]||key;
 function activeFilters(clear={}){
   const context=view==='firewall'?{exclude:state.exclude,search:state.search,ip:state.ip,origin:state.origin}:
     {...requestContext(),...(view==='security'&&!state.id?{rule:state.rule,ack:state.ack}:{}),
       ...(view==='requests'?{id:state.id}:{}),...(view==='visitors'||view==='services'?{directory_search:state.directory_search}:{})};
-  for(const key of Object.keys(context))if(!context[key])delete context[key];
+  for(const key of Object.keys(context))if(!context[key]||clear[key]===context[key])delete context[key];
   if(!Object.keys(context).length)return null;
   return node('nav',{'aria-label':'Investigation filters',class:'filter-context'},
     Object.entries(context).flatMap(([key,value])=>{
       if(key==='exclude')return exclusionValues(value).map((entry,i,list)=>link('Exclude · '+entry+' ×',url(view,{...state,offset:null,exclude:list.filter((_,j)=>j!==i).join(',')}),'filter-chip'));
       const next={...state,offset:null};delete next[key];
-      const label={target_search:'Target contains',directory_search:'Search',rule:'Rule',ack:'Acknowledgement',origin:'Origin'}[key]||
-        requestFields.find(([name])=>name===key)?.[1]||labels[key]||key;
+      const label=filterLabel(key);
       const date=new Date(value);
       const display=(key==='from'||key==='to')&&!isNaN(date)?dt.format(date):
         key==='ack'?(value==='true'?'Acknowledged':'Open'):key==='severity'?severityName(value):value;
@@ -553,6 +627,7 @@ async function directory(kind){
     cards({'Requests':count(p.Requests),'Successful / redirected':count(p.Success),'Failed':count(p.Failed),'Transferred':bytes(p.Bytes),
       [isIP?'Unique services':'Unique visitors']:count(isIP?p.Services:p.Visitors),[isIP?'Unique endpoints':'Recently seen visitors']:count(isIP?p.Endpoints:p.Active)}),
     activeFilters({[key]:value}),node('details',{},node('summary',{},'IP exclusions'),filters([],{[key]:value})),isIP&&firewallContext(value,true),
+    isIP&&div('controls',go('Preview automation','firewall',{tab:'automation',preview:value})),
     !isIP&&div('controls',go('Service analytics','analytics',{...requestContext(),section:'activity'}),
       go('Observed visitors with Cloudflare blocks','visitors',{...requestContext(),firewall:'blocked'})),
     panel('Activity',facts({'First seen':time(p.First),'Last seen':time(p.Last),
@@ -1019,7 +1094,7 @@ function automationPanel(rules,scopes){
   for(const c of a.Conditions)appendCondition(c);
   const form=node('form',{},div('fields',field('Name','Rule name',a.Name),field('Scope','Cloudflare scope',a.Kind+'/'+a.Scope,'text',scopeFields(scopes)),
     field('Duration','Block duration in seconds',a.Duration,'number'),field('Window','Evaluation window in seconds',a.Window,'number'),
-    field('Cooldown','Cooldown in seconds',a.Cooldown,'number'),field('Hourly','Maximum blocks per hour',a.Hourly,'number'),field('Daily','Maximum blocks per day',a.Daily,'number'),
+    field('Cooldown','Cooldown in seconds',a.Cooldown,'number'),field('Hourly','Hourly execution limit',a.Hourly,'number'),field('Daily','Daily execution limit',a.Daily,'number'),
     field('Enabled','Enabled',a.Enabled,'checkbox'),field('DryRun','Dry run',a.DryRun,'checkbox'),field('Notify','Notify on evaluation match',a.Notify,'checkbox'),
     field('Logic','Match conditions',a.Logic,'text',[['AND','All conditions'],['OR','Any condition']])),conditions,
     div('controls',btn('Add condition',()=>{if(conditions.children.length<12)appendCondition({Field:'occurrences',Minimum:2});}),
@@ -1046,8 +1121,70 @@ function firewallPagination(more){
   const offset=Number(state.offset||0);
   return div('controls',offset>0&&go('Previous','firewall',{...state,offset:Math.max(0,offset-100)}),more&&go('Next','firewall',{...state,offset:offset+100}));
 }
+function evaluationResults(items){
+  return table('Automation evaluations',['Time','IP address','AbuseIPDB','Rule','Local evidence','Outcome'],items.flatMap(item=>{
+    const timeAndIP=[time(item.Time),visitor(item.IP),item.Reputation||'—'];
+    return [
+      ...(item.Status?[ [...timeAndIP,'—','—',item.Status] ]:[]),
+      ...(item.Rules||[]).map(rule=>[...timeAndIP,rule.Name,
+        rule.Severity?count(rule.Occurrences)+' signaled · '+severityName(rule.Severity)+' · '+rule.Window+'s':
+          rule.Outcome==='Insufficient local evidence'?count(rule.Occurrences)+' signaled · '+rule.Window+'s':'—',
+        div('',node('strong',{},rule.Outcome),rule.Detail&&div('hint',rule.Detail))])
+    ];
+  }));
+}
+function automationPreview(activity){
+  const output=div(''), address=field('ip','IP address',state.preview);
+  const input=address.querySelector('input');
+  input.required=true;
+  const lookup=btn('Look up with AbuseIPDB',async()=>{
+    if(!input.reportValidity())return;
+    const ip=input.value.trim();
+    lookup.disabled=true;
+    try{
+      await data('firewall/reputation',{},'POST',{Target:ip});
+      output.replaceChildren(evaluationResults([await data('firewall/automation-preview',{ip})]));
+    }catch(e){output.replaceChildren(hint(e.message));}
+    finally{lookup.disabled=false;}
+  });
+  lookup.disabled=!activity.ReputationConfigured;
+  const form=node('form',{},address,div('controls filter-actions',submit('Preview rules'),lookup),output);
+  bind(form,async values=>{
+    output.replaceChildren(evaluationResults([await data('firewall/automation-preview',{ip:values.get('ip').trim()})]));
+  },'');
+  return panel('Preview an IP',hint('Preview uses retained traffic and cached reputation. A lookup sends the IP to AbuseIPDB. Both actions leave Cloudflare rules untouched.'),form);
+}
+function automationControls(result,activity,rules,emergency,cleanup){
+  const enabled=rules.filter(rule=>rule.Enabled);
+  const available=enabled.filter(rule=>scopedRule(rule,result.Scopes));
+  const status=!activity.Automation?'Paused':available.length===0?'No enabled rules with a managed scope':
+    available.some(rule=>!rule.DryRun)?'Blocking enabled by rule':'Dry run only';
+  const form=node('form',{},div('fields',
+    field('Automation','Evaluate rules automatically',activity.Automation,'checkbox'),
+    field('AutoReputation','Look up suspicious public IPs with AbuseIPDB',activity.AutoReputation,'checkbox')),
+    submit('Save automation controls'));
+  form.querySelector('[name=AutoReputation]').disabled=!activity.ReputationConfigured;
+  bind(form,async values=>{
+    await data('firewall/automation',{},'POST',{Automation:values.has('Automation'),AutoReputation:values.has('AutoReputation')});
+    await firewallPage();
+  },'Automation controls saved.');
+  return panel('Automation controls',facts({
+    'Rule evaluation':status,
+    'Automatic AbuseIPDB lookups':!activity.ReputationConfigured?'API key required':activity.AutoReputation?'Enabled':'Paused',
+    'Cloudflare enforcement':result.Configured?'Managed scopes configured':'Cloudflare token and a managed scope required'
+  }),hint('New local security signals queue recent suspicious public IPs. A live rule needs at least two signaled requests and medium or higher severity. An AbuseIPDB condition can add a reputation threshold.'),
+  activity.EncryptionReady?form:hint('Configure the firewall encryption key to save automation controls.'),
+  result.CleanupPending&&hint('Automated block cleanup is in progress. See the audit history and synchronization status for results.'),
+  div('controls',activity.Automation&&emergency,!activity.Automation&&result.Configured&&cleanup,
+    go('Execution history','firewall',{tab:'executions'})));
+}
+function scopedRule(rule,scopes){
+  return (scopes||[]).some(scope=>scope.Kind===rule.Kind&&scope.ID===rule.Scope);
+}
 async function firewallPage(){
-  const result=await data(state.ip?'firewall/status':'firewall/blocks',state),scopes=result.Scopes||[],status=node('p',{role:'status'});
+  const tab=state.tab||'blocks';
+  const route=tab==='automation'?'firewall/health':state.ip?'firewall/status':'firewall/blocks';
+  const result=await data(route,state),scopes=result.Scopes||[],status=node('p',{role:'status'});
   const act=(label,fn)=>{const b=btn(label,async()=>{b.disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{b.disabled=false;}});return b;};
   const sync=act('Synchronize',async()=>{await data('firewall/sync',{},'POST',{});status.textContent='Synchronization requested. Refresh to check progress.';});
   const emergency=act('Disable automation',async()=>{await data('firewall/automation-disable',{},'POST',{});await firewallPage();});
@@ -1056,7 +1193,6 @@ async function firewallPage(){
     const result=await data('firewall/cleanup',{},'POST',{Confirm:true});
     status.textContent=result.Remaining?'Cleanup queued for '+result.Remaining+' managed automated blocks.':'No managed automated blocks remain.';
   });
-  const tab=state.tab||'blocks';
   const tabs=[['blocks','Blocks'],['trusted','Trusted IPs'],['automation','Automation'],['audit','Audit history'],['executions','Execution history']];
   if(result.SecurityActivity)tabs.push(['activity','Upstream security activity']);
   const top=[heading('Firewall','Cloudflare IP Access Rules for managed accounts and zones.',result.Configured&&sync,
@@ -1066,8 +1202,13 @@ async function firewallPage(){
       result.Health.map(h=>[scopeLabel(h.Scope),time(h.Checked),h.Error||'Healthy']))):hint('Select managed scopes in Settings to synchronize Cloudflare blocks.')];
   if(tab==='trusted'){mount(...top,trustedPanel(await data('firewall/trusted')));return;}
   if(tab==='automation'){
-    mount(...top,panel('Automation controls',hint(result.Automation?'Automation evaluation is enabled.':'Automation evaluation is disabled.'),result.CleanupPending&&hint('Automated block cleanup is in progress. See the audit history and synchronization status for results.'),
-      div('controls',result.Automation&&emergency,!result.Automation&&result.Configured&&cleanup)),automationPanel(await data('firewall/rules'),scopes));return;
+    const [activity,rules]=await Promise.all([data('firewall/automation',{exclude:state.exclude}),data('firewall/rules')]);
+    mount(...top,automationControls(result,activity,rules,emergency,cleanup),automationPreview(activity),
+      panel('Recent automatic evaluations',
+        hint(count(activity.Queued)+' queued · '+count(activity.Dropped)+' skipped while the queue or worker was busy since restart. Shows up to 25 recent evaluations.'),
+        act('Refresh evaluations',firewallPage),
+        activity.Items.length?evaluationResults(activity.Items):hint('No recent automatic evaluations for this view.')),
+      automationPanel(rules,scopes));return;
   }
   if(tab==='audit'||tab==='executions'){
     const r=await data('firewall/'+tab,{offset:state.offset,exclude:state.exclude});

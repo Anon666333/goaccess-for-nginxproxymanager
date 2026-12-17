@@ -201,6 +201,7 @@ func (f *firewall) queueDetection(ip string) {
 	select {
 	case f.detections <- ip:
 	default:
+		f.dropped.Add(1)
 	}
 }
 
@@ -301,8 +302,20 @@ func (e automationEvidence) matches(c firewallCondition) bool {
 	return false
 }
 
+type automationEvaluation struct {
+	IP, Status, Reputation string
+	Time                   int64
+	Rules                  []automationDecision
+}
+
+type automationDecision struct {
+	Name, Outcome, Detail         string
+	Window, Occurrences, Severity int
+}
+
 func (f *firewall) evaluate(ctx context.Context, ip string) {
 	if !f.lock.TryLock() {
+		f.dropped.Add(1)
 		return
 	}
 	defer f.lock.Unlock()
@@ -312,78 +325,168 @@ func (f *firewall) evaluate(ctx context.Context, ip string) {
 	if err != nil || (!cfg.Automation && !cfg.AutoReputation) {
 		return
 	}
-	target, err := canonicalTarget(ip)
-	if err != nil || f.safe(ctx, target) != nil {
+	evaluation, err := f.evaluateIP(ctx, cfg, secrets, ip, true)
+	if err != nil {
 		return
 	}
-	rep, lookupErr := f.reputation(ctx, cfg, secrets.AbuseIPDB, ip, cfg.AutoReputation && secrets.AbuseIPDB != "")
-	if lookupErr != nil && rep.Checked == 0 {
-		rep = reputation{}
+	f.evaluationMu.Lock()
+	defer f.evaluationMu.Unlock()
+	const recentLimit = 25
+	if len(f.evaluations) < recentLimit {
+		f.evaluations = append(f.evaluations, automationEvaluation{})
+	}
+	copy(f.evaluations[1:], f.evaluations)
+	f.evaluations[0] = evaluation
+}
+
+func (f *firewall) evaluateIP(ctx context.Context, cfg firewallConfig, secrets firewallSecrets, ip string, execute bool) (automationEvaluation, error) {
+	target, err := canonicalTarget(ip)
+	if err != nil || target.Bits() != target.Addr().BitLen() {
+		return automationEvaluation{}, errors.New("Enter one IP address")
+	}
+	ip = target.Addr().String()
+	result := automationEvaluation{IP: ip, Time: time.Now().Unix()}
+	if err := f.safe(ctx, target); err != nil {
+		result.Status = err.Error()
+		return result, nil
+	}
+	lookup := execute && cfg.AutoReputation && secrets.AbuseIPDB != ""
+	lookupContext, cancel := context.WithTimeout(ctx, 4*time.Second)
+	rep, lookupErr := f.reputation(lookupContext, cfg, secrets.AbuseIPDB, ip, lookup)
+	cancel()
+	result.Reputation = "No fresh cache entry"
+	if lookupErr != nil {
+		result.Reputation = lookupErr.Error()
+	} else if rep.Checked > 0 && time.Now().Unix()-rep.Checked < int64(cfg.ReputationHours)*3600 {
+		result.Reputation = "Confidence " + strconv.Itoa(rep.AbuseConfidenceScore) + "/100"
+	} else if execute && !lookup {
+		result.Reputation = "No fresh cache entry; automatic lookup unavailable"
+	}
+	if execute && !cfg.Automation {
+		result.Status = "Rule evaluation paused"
+		return result, nil
 	}
 	rules, err := f.rules(ctx)
-	if err != nil || !cfg.Automation {
-		return
+	if err != nil {
+		result.Status = "Could not load rules"
+		return result, nil
 	}
 	windows := make(map[int]automationEvidence)
 	for _, rule := range rules {
-		if !rule.Enabled || rule.validate(cfg) != nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			result.Status = "Evaluation did not finish"
+			break
+		}
+		if execute && !rule.Enabled {
 			continue
 		}
-		e, ok := windows[rule.Window]
-		if !ok {
-			e, err = f.evidence(ctx, ip, rule.Window)
-			if err != nil {
-				continue
-			}
-			windows[rule.Window] = e
+		decision := f.evaluateRule(ctx, cfg, secrets, ip, rule, windows, rep, execute)
+		result.Rules = append(result.Rules, decision)
+	}
+	if result.Status == "" && len(result.Rules) == 0 {
+		result.Status = "No enabled rules"
+	}
+	return result, nil
+}
+
+func (f *firewall) evaluateRule(ctx context.Context, cfg firewallConfig, secrets firewallSecrets, ip string, rule firewallAutomation, windows map[int]automationEvidence, rep reputation, execute bool) (decision automationDecision) {
+	decision = automationDecision{Name: rule.Name, Window: rule.Window}
+	if !rule.Enabled {
+		decision.Outcome = "Disabled"
+		return
+	}
+	if err := rule.validate(cfg); err != nil {
+		decision.Outcome, decision.Detail = "Rule unavailable", err.Error()
+		return
+	}
+	e, ok := windows[rule.Window]
+	if !ok {
+		var err error
+		e, err = f.evidence(ctx, ip, rule.Window)
+		if err != nil {
+			decision.Outcome = "Could not read local evidence"
+			return
 		}
-		// Require repeated local evidence and a meaningful severity independently of reputation or OR clauses.
-		if e.occurrences < 2 || e.severity < 2 {
-			continue
+		windows[rule.Window] = e
+	}
+	decision.Occurrences, decision.Severity = e.occurrences, e.severity
+	if e.occurrences < 2 || e.severity < 2 {
+		decision.Outcome = "Insufficient local evidence"
+		decision.Detail = "Requires two signaled requests and at least medium severity"
+		return
+	}
+	if time.Now().Unix()-rep.Checked < int64(cfg.ReputationHours)*3600 {
+		e.reputation = rep
+	}
+	matched := []string{}
+	unmatched := []string{}
+	for _, c := range rule.Conditions {
+		if e.matches(c) {
+			matched = append(matched, c.Field)
+		} else {
+			unmatched = append(unmatched, c.Field)
 		}
-		if time.Now().Unix()-rep.Checked < int64(cfg.ReputationHours)*3600 {
-			e.reputation = rep
-		}
-		matched := []string{}
-		for _, c := range rule.Conditions {
-			if e.matches(c) {
-				matched = append(matched, c.Field)
-			}
-		}
-		if len(matched) == 0 || (rule.Logic == "AND" && len(matched) != len(rule.Conditions)) {
-			continue
-		}
-		now := time.Now().Unix()
-		actor := fmtRuleActor(rule.ID)
-		var hourly, daily, last, globalHour, globalDay int64
-		err = f.db.reader.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE actor=? AND time>=?),
+	}
+	if len(matched) == 0 || (rule.Logic == "AND" && len(matched) != len(rule.Conditions)) {
+		decision.Outcome, decision.Detail = "Conditions not met", strings.Join(unmatched, ", ")
+		return
+	}
+	now := time.Now().Unix()
+	actor := fmtRuleActor(rule.ID)
+	var hourly, daily, last, globalHour, globalDay int64
+	err := f.db.reader.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE actor=? AND time>=?),
    count(*) FILTER(WHERE actor=?), coalesce(max(time) FILTER(WHERE actor=? AND target=?),0),
    count(*) FILTER(WHERE time>=? AND action='automation'),count(*) FILTER(WHERE action='automation')
    FROM firewall_audit WHERE time>=? AND action IN ('automation','dry-run')`, actor, now-3600, actor, actor, ip, now-3600, now-86400).Scan(&hourly, &daily, &last, &globalHour, &globalDay)
-		if err != nil || hourly >= int64(rule.Hourly) || daily >= int64(rule.Daily) || now-last < int64(rule.Cooldown) || (!rule.DryRun && (globalHour >= 60 || globalDay >= 250)) {
-			continue
-		}
-		scope, _ := findScope(cfg, rule.Kind, rule.Scope)
-		reason := rule.Name + " matched " + strings.Join(matched, ", ")
-		if rule.DryRun {
-			if f.audit(ctx, actor, "dry-run", scope, ip, reason, "matched") == nil && rule.Notify {
+	decision.Detail = strings.Join(matched, ", ")
+	switch {
+	case err != nil:
+		decision.Outcome = "Could not read execution limits"
+	case now-last < int64(rule.Cooldown):
+		decision.Outcome = "IP cooldown active"
+	case hourly >= int64(rule.Hourly) || daily >= int64(rule.Daily):
+		decision.Outcome = "Rule limit reached"
+	case !rule.DryRun && (globalHour >= 60 || globalDay >= 250):
+		decision.Outcome = "Global block limit reached"
+	}
+	if decision.Outcome != "" {
+		return
+	}
+	scope, _ := findScope(cfg, rule.Kind, rule.Scope)
+	reason := rule.Name + " matched " + strings.Join(matched, ", ")
+	if rule.DryRun {
+		decision.Outcome = "Dry-run match"
+		if execute {
+			if err := f.audit(ctx, actor, "dry-run", scope, ip, reason, "matched"); err != nil {
+				decision.Outcome = "Could not record dry run"
+			} else if rule.Notify {
 				f.emit("firewall.dry_run", actor, scope, ip, reason)
 			}
-			continue
 		}
-		if secrets.Cloudflare == "" {
-			continue
-		}
-		if f.audit(ctx, actor, "automation", scope, ip, reason, "matched") != nil {
-			continue
-		}
-		if rule.Notify {
-			f.emit("firewall.automation_triggered", actor, scope, ip, reason)
-		}
-		if err = f.block(ctx, secrets.Cloudflare, scope, ip, reason, actor, "automated", rule.Duration); err != nil {
-			_ = f.audit(ctx, actor, "automation-result", scope, ip, reason, err.Error())
-		}
+		return
 	}
+	if secrets.Cloudflare == "" {
+		decision.Outcome = "Cloudflare token missing"
+		return
+	}
+	if !execute {
+		decision.Outcome = "Eligible for block attempt"
+		return
+	}
+	if f.audit(ctx, actor, "automation", scope, ip, reason, "matched") != nil {
+		decision.Outcome = "Could not record block attempt"
+		return
+	}
+	if rule.Notify {
+		f.emit("firewall.automation_triggered", actor, scope, ip, reason)
+	}
+	if err = f.block(ctx, secrets.Cloudflare, scope, ip, reason, actor, "automated", rule.Duration); err != nil {
+		_ = f.audit(ctx, actor, "automation-result", scope, ip, reason, err.Error())
+		decision.Outcome, decision.Detail = "Block not confirmed", err.Error()
+		return
+	}
+	decision.Outcome = "Block accepted by Cloudflare"
+	return
 }
 
 func fmtRuleActor(id int64) string { return "automation:" + strconv.FormatInt(id, 10) }

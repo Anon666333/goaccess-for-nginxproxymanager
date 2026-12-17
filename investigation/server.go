@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var ui embed.FS
 
-const version = "0.4.4"
+const version = "0.4.5"
 const apiPath = "/api/v1/"
 
 // Broadcast closes the current generation on commit. Slow clients share one
@@ -201,6 +201,7 @@ var scopes = map[string]string{
 	"firewall/blocks": firewallRead, "firewall/status": firewallRead, "firewall/reputation": firewallRead,
 	"firewall/trusted": firewallRead, "firewall/rules": firewallRead, "firewall/executions": firewallRead,
 	"firewall/audit": firewallRead, "firewall/health": firewallRead, "firewall/activity": firewallRead,
+	"firewall/automation": firewallRead, "firewall/automation-preview": firewallRead,
 	"requests": "requests", "recent": "requests", "export": "export", "stream": "live", "visitors": "visitors", "visitor": "visitors", "visitor-breakdown": "visitors", "service-breakdown": "services",
 	"services": "services", "service": "services", "events": "security", "event": "security", "matches": "watchlist", "health": "health", "summary": "summary",
 }

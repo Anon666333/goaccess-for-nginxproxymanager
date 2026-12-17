@@ -362,13 +362,13 @@ func TestFirewallAutomationDryRunAndEvidence(t *testing.T) {
 		return n
 	}
 	f.evaluate(ctx, ip)
-	if countActions("dry-run") != 0 {
-		t.Fatal("single signal matched")
+	if countActions("dry-run") != 0 || f.evaluations[0].Rules[0].Outcome != "Insufficient local evidence" {
+		t.Fatalf("single signal evaluation: %+v", f.evaluations[0])
 	}
 	addEvidence(now - 1)
 	f.evaluate(ctx, ip)
 	f.evaluate(ctx, ip)
-	if countActions("dry-run") != 1 || remote.posts.Load() != 0 {
+	if countActions("dry-run") != 1 || remote.posts.Load() != 0 || f.evaluations[0].Rules[0].Outcome != "IP cooldown active" {
 		t.Fatal("dry-run or cooldown failed")
 	}
 	rule.DryRun = false
@@ -376,8 +376,24 @@ func TestFirewallAutomationDryRunAndEvidence(t *testing.T) {
 	if _, err = f.db.writer.Exec("UPDATE firewall_automation SET body=?; UPDATE firewall_audit SET time=0", body); err != nil {
 		t.Fatal(err)
 	}
+	// A preview with both automatic controls enabled uses cached reputation and cannot consume a block attempt.
+	cfg.AutoReputation = true
+	var lookups atomic.Int32
+	abuse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lookups.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer abuse.Close()
+	f.reputationURL = abuse.URL
+	preview, err := f.evaluateIP(ctx, cfg, firewallSecrets{Cloudflare: fixtureToken, AbuseIPDB: "test-abuse-secret"}, ip, false)
+	if err != nil || len(preview.Rules) != 1 || preview.Rules[0].Outcome != "Eligible for block attempt" {
+		t.Fatalf("preview: %+v (%v)", preview, err)
+	}
+	if remote.posts.Load() != 0 || lookups.Load() != 0 || countActions("automation") != 0 {
+		t.Fatal("preview had side effects")
+	}
 	f.evaluate(ctx, ip)
-	if remote.posts.Load() != 1 || countActions("automation") != 1 {
+	if remote.posts.Load() != 1 || countActions("automation") != 1 || f.evaluations[0].Rules[0].Outcome != "Block accepted by Cloudflare" {
 		t.Fatal("enabled automation failed")
 	}
 }

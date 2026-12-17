@@ -250,6 +250,21 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		return f.reputation(ctx, cfg, secrets.AbuseIPDB, q.Get("ip"), false)
 	case "firewall/rules":
 		return f.rules(ctx)
+	case "firewall/automation":
+		f.evaluationMu.Lock()
+		recent := append([]automationEvaluation{}, f.evaluations...)
+		f.evaluationMu.Unlock()
+		items := recent[:0]
+		for _, item := range recent {
+			if !excludedTarget(exclusions, item.IP) {
+				items = append(items, item)
+			}
+		}
+		return map[string]any{"Items": items, "Dropped": f.dropped.Load(), "Queued": len(f.detections),
+			"Automation": cfg.Automation, "AutoReputation": cfg.AutoReputation, "ReputationConfigured": secrets.AbuseIPDB != "",
+			"EncryptionReady": f.key != nil}, nil
+	case "firewall/automation-preview":
+		return f.evaluateIP(ctx, cfg, secrets, q.Get("ip"), false)
 	case "firewall/audit", "firewall/executions":
 		offset, _ := strconv.ParseInt(q.Get("offset"), 10, 64)
 		where := excludeTargets(Filters{}, "target", exclusions)
@@ -303,6 +318,24 @@ type firewallMutation struct {
 
 func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, cfg firewallConfig, secrets firewallSecrets, actor string) (any, error) {
 	ctx := r.Context()
+	if route == "firewall/automation" && r.Method == http.MethodPost {
+		var input struct{ Automation, AutoReputation bool }
+		if !readJSON(w, r, &input) {
+			return nil, errResponseWritten
+		}
+		if input.Automation && f.cleanupPending(ctx) {
+			return nil, errors.New("Wait for automated block cleanup to complete before enabling automation")
+		}
+		if input.AutoReputation && secrets.AbuseIPDB == "" {
+			return nil, errors.New("Configure an AbuseIPDB API key in Settings first")
+		}
+		cfg.Automation, cfg.AutoReputation = input.Automation, input.AutoReputation
+		if err := f.save(ctx, cfg, secrets); err != nil {
+			return nil, err
+		}
+		state := fmt.Sprintf("Rule evaluation: %t, automatic AbuseIPDB: %t", cfg.Automation, cfg.AutoReputation)
+		return nil, f.audit(ctx, actor, "automation-config", firewallScope{}, "", state, "accepted")
+	}
 	if route == "firewall/automation-disable" && r.Method == http.MethodPost {
 		cfg.Automation = false
 		if err := f.save(ctx, cfg, secrets); err != nil {

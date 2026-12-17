@@ -79,6 +79,11 @@ try{
 
   await feed.getByRole('link',{name:'203.0.113.7',exact:true}).first().click();
   await visible(page.getByRole('heading',{name:'203.0.113.7'}));
+  assert.equal(await page.getByRole('link',{name:'Source IP · 203.0.113.7 ×'}).count(),0);
+  await page.getByRole('navigation',{name:'Main navigation'}).getByRole('link',{name:'Requests',exact:true}).click();
+  await visible(page.getByRole('heading',{name:'Requests',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.has('ip'),false);
+  await page.goBack();
   await page.getByRole('link',{name:'View all endpoints',exact:true}).click();
   await visible(page.getByRole('heading',{name:'Endpoints',exact:true}));
   await page.getByRole('link',{name:'‹ 203.0.113.7',exact:true}).click();
@@ -95,10 +100,29 @@ try{
   assert.doesNotMatch(await csv.text(),/discard-me/);
   await page.screenshot({path:'validation-results/requests.png'});
   await go('/investigate/analytics?section=activity&search=stream-check');
-  await page.getByRole('link',{name:'Visitors',exact:true}).last().click();
+  await page.locator('main').getByRole('link',{name:'Visitors',exact:true}).click();
   await visible(page.getByRole('table',{name:'Visitors',exact:true}).getByRole('link',{name:'203.0.113.7',exact:true}));
   assert.equal(new URL(page.url()).searchParams.get('target_search'),'stream-check');
 
+  await go('/investigate/requests');
+  await page.getByLabel('HTTP status',{exact:true}).fill('403');
+  await page.getByRole('button',{name:'Save filter',exact:true}).click();
+  const saveFilter=page.getByRole('dialog',{name:'Save filter',exact:true});
+  await saveFilter.getByLabel('Filter name').fill('Denied');
+  await saveFilter.getByRole('button',{name:'Save filter',exact:true}).click();
+  await saveFilter.waitFor({state:'hidden'});
+  assert.equal(new URL(page.url()).searchParams.has('status'),false);
+  await page.reload();
+  await page.getByLabel('Saved filters',{exact:true}).selectOption({label:'Denied'});
+  await page.getByRole('button',{name:'Edit saved filter',exact:true}).click();
+  const editFilter=page.getByRole('dialog',{name:'Edit saved filter',exact:true});
+  await editFilter.getByLabel('Filter name').fill('Successful');
+  await editFilter.getByLabel('HTTP status',{exact:true}).fill('200');
+  await editFilter.getByRole('button',{name:'Save changes',exact:true}).click();
+  await editFilter.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Apply saved filter',exact:true}).click();
+  await visible(page.getByRole('link',{name:'HTTP status · 200 ×',exact:true}));
+  assert.equal(new URL(page.url()).searchParams.get('status'),'200');
   await go('/investigate/requests');
   const exclusionLabel='Exclude IPs and CIDRs (comma-separated)';
   const moreFilters=page.locator('.more-filters');
@@ -175,6 +199,11 @@ try{
   await visible(page.getByRole('heading',{name:'Firewall',exact:true}));
   await visible(page.getByText('Select managed scopes in Settings to synchronize Cloudflare blocks.'));
   assert.equal(await page.getByRole('link',{name:'Integration settings'}).getAttribute('href'),'/investigate/settings#cloudflare');
+  await page.getByRole('link',{name:'Automation',exact:true}).click();
+  await visible(page.getByRole('heading',{name:'Recent automatic evaluations',exact:true}));
+  await page.getByLabel('IP address',{exact:true}).fill('8.8.8.8');
+  await page.getByRole('button',{name:'Preview rules',exact:true}).click();
+  await visible(page.getByRole('cell',{name:'No enabled rules',exact:true}));
   await page.getByRole('link',{name:'Trusted IPs',exact:true}).click();
   await page.getByLabel('Trusted IP or CIDR').fill('203.0.113.7');
   await page.getByLabel('Reason',{exact:true}).fill('Firewall browser fixture');
