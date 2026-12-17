@@ -1,5 +1,9 @@
 # Traffic Monitor release notes
 
+## 0.3.1
+
+- Pinned the release BuildKit and QEMU images to Docker Hub-verified digests pulled from the public registry cache. This addresses Docker Hub authorization and rate-limit failures during multi-architecture publication.
+
 ## 0.3.0
 
 - Replaced the embedded Overview report with native SQLite dashboards, a locally hosted geographic map, URL-based investigations, and scoped analytics APIs.
