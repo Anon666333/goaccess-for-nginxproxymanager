@@ -1,5 +1,11 @@
 # Traffic Monitor release notes
 
+## 0.4.10
+
+- Expand Country Restrictions into Access Rules. Target locations, networks, hostnames, paths and HTTP methods, with exceptions for trusted IPs, countries, paths and verified bots.
+- Choose a block or challenge, preview the impact on recent traffic and validate the rule with Cloudflare before saving.
+- Edit, disable or combine compatible rules, review possible overlaps and track the Free plan allowance per zone.
+
 ## 0.4.9
 
 - Choose permanent IP blocks in firewall automation rules. Existing durations stay unchanged.

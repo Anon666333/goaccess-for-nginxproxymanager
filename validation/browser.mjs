@@ -315,22 +315,63 @@ try{
   await visible(page.getByText('Probe check deleted.'));
   assert.equal(automationRule,null);
   const changes=[];
+  let rejectCheck=true;
+  await page.route('**/api/v1/firewall/access-preview',route=>route.fulfill({json:{Scanned:100,Matches:7,Unique:4,Countries:2,Trusted:1,Webhooks:2,Unknown:0,Expression:'test'}}));
   await page.route('**/api/v1/firewall/countries*',route=>{
-    const req=route.request();
-    if(req.method()!=='GET')changes.push(req.postDataJSON());
-    return route.fulfill({json:req.method()==='POST'?[{id:'fixture',ref:'geo',expression:'(ip.src.country in {"CA"})',enabled:true}]:[]});
+    const req=route.request(), d=req.postDataJSON();
+    if(d?.Check){
+      if(rejectCheck){rejectCheck=false;return route.fulfill({status:400,json:{error:'Fixture entitlement rejected'}});}
+      return route.fulfill({json:{Valid:true,Expression:'test'}});
+    }
+    if(d)changes.push(d);
+    const active=d&&req.method()!=='DELETE';
+    return route.fulfill({json:{Used:active?3:2,Drafts:active?{fixture:{...d,ID:'fixture',Ref:'geo'}}:{},
+      Rules:active?[{id:'fixture',ref:'geo',expression:'test',action:d.Action,enabled:!d.Disabled}]:[]}});
   });
   await page.setViewportSize({width:375,height:720});
   await go('/investigate/firewall?tab=countries');
-  await page.getByLabel('Add a country').selectOption('CA');
+  await page.getByRole('button',{name:'New access rule'}).click();
+  await editor.getByLabel('Add a country').selectOption('CA');
+  await editor.getByText('Paths and HTTP methods').click();
+  await editor.getByLabel('Include paths').fill('/admin/*');
+  await editor.getByLabel('Add a method').selectOption('POST');
+  await editor.getByText('Preview impact').click();
+  await visible(editor.getByText('Possible webhooks'));
+  assert.ok(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await editor.getByText('Review & save').click();
+  await visible(editor.getByText('Fixture entitlement rejected'));
+  assert.equal(changes.length,0);
+  await editor.getByText('Review & save').click();
+  await editor.getByText('Create rule in Cloudflare').click();
+  await visible(page.getByText('3 of 5 Free rules used'));
+  assert.deepEqual(changes[0].Paths,['/admin/*']);
+  assert.deepEqual(changes[0].Methods,['POST']);
+  assert.deepEqual(changes[0].Countries,['CA']);
+  await page.getByRole('button',{name:'New access rule'}).click();
+  await editor.getByLabel('Add a country').selectOption('US');
+  await editor.getByText('Paths and HTTP methods').click();
+  await editor.getByLabel('Include paths').fill('/admin/*');
+  await editor.getByLabel('Add a method').selectOption('POST');
+  await editor.getByText('Preview impact').click();
+  await editor.getByText('Combine in editor').click();
+  await visible(editor.getByRole('heading',{name:'Edit access rule'}));
+  await visible(editor.getByRole('button',{name:/Remove .*\(CA\)/}));
+  await visible(editor.getByRole('button',{name:/Remove .*\(US\)/}));
+  assert.equal(changes.length,1);
+  await editor.getByText('Cancel').click();
+  await editRule.click();
+  assert.equal(await editor.getByLabel('Include paths').inputValue(),'/admin/*');
+  await editor.getByRole('combobox',{name:'Action',exact:true}).selectOption('managed_challenge');
+  await editor.getByText('Review & save').click();
+  await editor.getByText('Update rule in Cloudflare').click();
+  await visible(page.getByText('Managed Challenge · CA'));
   page.once('dialog',d=>d.accept());
-  await page.getByText('Review restriction').click();
-  await visible(page.getByText('Entire zone and subdomains',{exact:true}));
-  assert.deepEqual(changes[0],{Zone:zone.ID,Mode:'block',Countries:['CA'],Hosts:[],WholeZone:true});
+  await page.getByRole('button',{name:'Disable',exact:true}).click();
+  await visible(page.getByText('Disabled · Managed Challenge · CA'));
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'Remove',exact:true}).click();
-  await visible(page.getByText('No GoAccess country restrictions.'));
-  assert.equal(changes[1].Ref,'geo');
+  await visible(page.getByText('No GoAccess access rules.'));
+  assert.equal(changes.at(-1).Ref,'geo');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.setViewportSize({width:1440,height:950});
   await page.route('**/api/v1/firewall/status?*',route=>{

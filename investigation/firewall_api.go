@@ -41,6 +41,33 @@ func (s *Server) serveFirewall(w http.ResponseWriter, r *http.Request, route str
 	write := r.Method != http.MethodGet && r.Method != http.MethodHead
 	// Reads use immutable SQLite snapshots. Cloudflare operations are serialized and
 	// rejected promptly while a worker holds the slot.
+	if route == "firewall/access-preview" {
+		if !operator || r.Method != "POST" {
+			fail(w, 403, "Operator required")
+			return
+		}
+		var in countryInput
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if !take(s.expensive) {
+			fail(w, 429, "Too many concurrent investigations")
+			return
+		}
+		defer func() { <-s.expensive }()
+		cfg, _, err := f.config(ctx)
+		if err != nil {
+			fail(w, 503, err.Error())
+			return
+		}
+		result, err := f.accessPreview(ctx, cfg, in)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		respond(w, 200, result)
+		return
+	}
 	if write || route == "firewall/activity" || route == "firewall/countries" {
 		if !f.lock.TryLock() {
 			fail(w, 429, "Firewall is busy; retry shortly")
@@ -100,7 +127,7 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		if !operator {
 			return nil, errors.New("Operator required")
 		}
-		return f.countries(ctx, cfg, secrets.Cloudflare, "", "GET", countryInput{Zone: q.Get("scope")})
+		return f.countries(ctx, cfg, secrets.Cloudflare, "", "GET", countryInput{Zone: q.Get("scope"), Inventory: q.Get("inventory") == "1"})
 	case "firewall/settings":
 		if !operator {
 			return nil, errors.New("Operator required")

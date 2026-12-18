@@ -17,9 +17,12 @@ const countryCodes = " AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD 
 var dnsLabel = regexp.MustCompile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
 type countryInput struct {
-	Zone, Mode, ID, Ref string
-	Countries, Hosts    []string
-	WholeZone           bool
+	Zone, Mode, ID, Ref, Action, LocationCountry                                               string
+	Continents, Regions, Cities, ASNs, Methods, Paths, ExceptPaths, ExceptCountries, ExceptIPs []string
+	Disabled, VerifiedBots, Check, Inventory                                                   bool
+
+	Countries, Hosts []string
+	WholeZone        bool
 }
 type countryRule struct {
 	ID          string `json:"id,omitempty"`
@@ -38,52 +41,12 @@ func countryRef(expr string) string {
 	return fmt.Sprintf("goaccess_geo_%x", sha256.Sum256([]byte(expr)))[:32]
 }
 func (r countryRule) managed() bool {
-	return cloudflareID.MatchString(r.ID) && r.Action == "block" && r.Description == countryDescription && r.Ref == countryRef(r.Expression)
+	return cloudflareID.MatchString(r.ID) && (r.Action == "block" || r.Action == "challenge" || r.Action == "managed_challenge") && r.Description == countryDescription && r.Ref == accessRef(r.Expression, r.Action)
 }
 
 func wafSet(values []string) string {
 	sort.Strings(values)
 	return `{"` + strings.Join(values, `" "`) + `"}`
-}
-
-func (in countryInput) build(zone firewallScope) (countryRule, error) {
-	var rule countryRule
-	if len(in.Countries) == 0 || (in.Mode != "block" && in.Mode != "only") {
-		return rule, errors.New("Choose a restriction and at least one country")
-	}
-	seen := map[string]bool{}
-	for _, code := range in.Countries {
-		if len(code) != 2 || !strings.Contains(countryCodes, " "+code+" ") || seen[code] {
-			return rule, errors.New("Choose unique country codes")
-		}
-		seen[code] = true
-	}
-	expr := "(ip.src.country in " + wafSet(in.Countries) + ")"
-	if in.Mode == "only" {
-		expr = "not " + expr
-	}
-	if in.WholeZone != (len(in.Hosts) == 0) {
-		return rule, errors.New("Specify exact hostnames or explicitly select the entire zone")
-	}
-	if !in.WholeZone {
-		for _, host := range in.Hosts {
-			name := strings.ToLower(zone.Name)
-			if len(host) > 253 || seen[host] || (host != name && !strings.HasSuffix(host, "."+name)) {
-				return rule, errors.New("Enter unique hostnames in " + zone.Name)
-			}
-			seen[host] = true
-			for _, label := range strings.Split(host, ".") {
-				if !dnsLabel.MatchString(label) {
-					return rule, errors.New("Use DNS hostnames without wildcards, ports or paths")
-				}
-			}
-		}
-		expr = "(http.host in " + wafSet(in.Hosts) + ") and " + expr
-	}
-	if len(expr) > 4096 {
-		return rule, errors.New("Too many hostnames for one Cloudflare expression")
-	}
-	return countryRule{Action: "block", Description: countryDescription, Enabled: true, Expression: expr, Ref: countryRef(expr)}, nil
 }
 
 func (f *firewall) countries(ctx context.Context, cfg firewallConfig, token, actor, method string, in countryInput) (any, error) {
@@ -109,19 +72,45 @@ func (f *firewall) countries(ctx context.Context, cfg firewallConfig, token, act
 		}
 		return rules
 	}
+	output := func() any {
+		rules := managed()
+		if !in.Inventory {
+			return rules
+		}
+		drafts := map[string]*countryInput{}
+		for _, r := range rules {
+			drafts[r.ID] = r.draft(zone)
+		}
+		return map[string]any{"Rules": rules, "Drafts": drafts, "Used": len(set.Rules)}
+	}
 	if method == "GET" {
-		return managed(), nil
+		return output(), nil
 	}
 	path := base + "/" + set.ID + "/rules"
 	var payload any
 	var rule countryRule
 	switch method {
-	case "POST":
+	case "POST", "PATCH":
+		if method == "PATCH" {
+			found := false
+			for _, r := range managed() {
+				if r.ID == in.ID && r.Ref == in.Ref && r.draft(zone) != nil {
+					found = true
+				}
+			}
+			if !found {
+				return nil, errors.New("Rule changed or missing. Refresh before editing")
+			}
+			path += "/" + in.ID
+		}
 		rule, err = in.build(zone)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range set.Rules {
+			if method == "PATCH" && r.ID == in.ID {
+				continue
+			}
 			if r.Ref == rule.Ref || r.Expression == rule.Expression {
 				return nil, errors.New("This expression already exists in Cloudflare. Refresh the rules before continuing")
 			}
@@ -144,6 +133,21 @@ func (f *firewall) countries(ctx context.Context, cfg firewallConfig, token, act
 	default:
 		return nil, errors.New("Unsupported country operation")
 	}
+	if in.Check && method == "DELETE" {
+		return nil, errors.New("Check supports creating or editing rules")
+	}
+	if method != "DELETE" {
+		var res any
+		if _, err = f.cf.call(ctx, token, method, path+"?dry_run=true", payload, &res); err != nil {
+			return nil, fmt.Errorf("Cloudflare validation failed. Check zone permissions, quota and field availability. %w", err)
+		}
+		if res != nil {
+			return nil, errors.New("Unexpected Cloudflare validation result. Refresh rules before continuing")
+		}
+		if in.Check {
+			return map[string]any{"Valid": true, "Expression": rule.Expression}, nil
+		}
+	}
 	action := "country-" + strings.ToLower(method)
 	if err = f.audit(ctx, actor, action, zone, zone.Name, rule.Expression, "requested"); err != nil {
 		return nil, err
@@ -156,7 +160,7 @@ func (f *firewall) countries(ctx context.Context, cfg firewallConfig, token, act
 			if method == "DELETE" && r.ID == rule.ID {
 				confirmed = false
 			}
-			if method == "POST" && r.managed() && r.Enabled && r.Ref == rule.Ref {
+			if (method == "POST" || method == "PATCH" && r.ID == in.ID) && r.managed() && r.Enabled == rule.Enabled && r.Ref == rule.Ref {
 				confirmed = true
 			}
 		}
@@ -168,5 +172,5 @@ func (f *firewall) countries(ctx context.Context, cfg firewallConfig, token, act
 		_ = f.audit(ctx, actor, action, zone, zone.Name, rule.Expression, err.Error())
 		return nil, err
 	}
-	return managed(), f.audit(ctx, actor, action, zone, zone.Name, rule.Expression, "confirmed")
+	return output(), f.audit(ctx, actor, action, zone, zone.Name, rule.Expression, "confirmed")
 }

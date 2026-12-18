@@ -18,7 +18,7 @@ func TestCountryRestrictions(t *testing.T) {
 	if err != nil || rule.Expression != `(http.host in {"app.example.test"}) and not (ip.src.country in {"CA" "US"})` {
 		t.Fatal(rule, err)
 	}
-	for _, h := range []string{"*.example.test", "badexample.test", "a.example.test/path", "x..example.test", "!.example.test"} {
+	for _, h := range []string{"foo.*.example.test", "badexample.test", "a.example.test/path", "x..example.test", "!.example.test"} {
 		bad := in
 		bad.Hosts = []string{h}
 		if _, err := bad.build(z); err == nil {
@@ -30,6 +30,10 @@ func TestCountryRestrictions(t *testing.T) {
 	external := countryRule{ID: strings.Repeat("d", 32), Description: "external", Action: "block"}
 	set := countrySet{ID: id, Rules: []countryRule{external}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("dry_run") == "true" {
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "result": nil})
+			return
+		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + base + "/phases/" + countryPhase + "/entrypoint":
 		case "POST " + base + "/" + id + "/rules":
@@ -73,6 +77,10 @@ func TestFirstCountryRule(t *testing.T) {
 	f, cfg := firewallFixture(t)
 	base := "/zones/" + testScope.ID + "/rulesets"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("dry_run") == "true" {
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "result": nil})
+			return
+		}
 		if r.Method == "GET" {
 			w.WriteHeader(404)
 			return

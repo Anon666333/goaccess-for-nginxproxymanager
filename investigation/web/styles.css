@@ -299,3 +299,24 @@ html:has(dialog[open]){overflow:hidden}
 .country-results:not(:empty){margin-top:.85rem}
 .country-entry{grid-template-columns:minmax(0,1fr) auto;align-items:start}
 .country-entry code{white-space:pre-wrap}
+
+.access-editor .editor-body,.access-editor details[open],.access-review,.access-result,.access-picker,.access-impact{display:grid;gap:.85rem;align-content:start;min-width:0}
+.access-editor .editor-body{display:block;overflow-wrap:anywhere}
+.access-editor .editor-body>*+*,.access-editor details[open]>*+*{margin-top:.85rem}
+.access-editor details[open]{display:block}
+.access-editor details,.access-result{border-top:1px solid var(--divider);padding-top:.65rem}
+.access-zones{display:flex;flex-wrap:wrap;gap:.6rem 1.4rem;margin-block:.75rem}
+.access-editor .hint,.access-summary .hint{margin-block:.35rem}
+.access-picker .controls:empty,.access-review:empty,.access-editor [hidden]{display:none}
+.access-editor .rule-grid{align-items:start}
+.access-editor .editor-footer [role=alert]:not(:empty){flex-basis:100%}
+.access-editor .editor-footer [role=alert]:empty{display:none}
+.access-impact dl{display:grid;grid-template-columns:minmax(0,1fr) auto}
+.access-impact dd{font-weight:600;text-align:right}
+.country-entry .controls{justify-content:end}
+@media(max-width:680px){
+ .country-entry,.access-editor .rule-grid{grid-template-columns:minmax(0,1fr)}
+ .country-entry .controls{justify-content:start}
+ .access-editor .editor-footer{padding:.6rem;gap:.35rem}
+ .access-editor .editor-footer button{padding:.5rem;font-size:.86rem}
+}

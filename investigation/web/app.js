@@ -1581,99 +1581,254 @@ function automationControls(result,activity,rules,emergency,cleanup){
 function scopedRule(rule,scopes){
   return (scopes||[]).some(scope=>scope.Kind===rule.Kind&&scope.ID===rule.Scope);
 }
-function countryPanels(zones){
-  if(!zones.length)return [panel('Country restrictions',hint('Select individual Cloudflare zones in Integration settings. An account alone cannot target a domain.'))];
-  const route='firewall/countries', zoneName=z=>z.Name||z.ID;
-  const scope=field('zone','Domain',zones[0].ID,'text',[
-    ...zones.map(z=>[z.ID,zoneName(z)]),...(zones.length>1?[['all','All managed zones']]:[])]);
-  const target=field('target','Coverage','zone','text',[['zone','Entire zone, including subdomains'],['hosts','Specific hostnames']]);
-  const hosts=field('hosts','Exact hostnames, separated by commas');
-  const mode=field('mode','Restriction','block','text',[['block','Block selected countries'],['only','Allow only selected countries']]);
-  const options=countryOptions(), labels=new Map(options);
-  const picker=field('country','Add a country','','text',[['','Choose a country'],...options]);
-  const selected=new Set(), chips=div('controls'), results=div('country-results'), status=div('country-results');
-  status.setAttribute('role','status');
-  const chosen=()=>zones.filter(z=>scope.lastChild.value==='all'||scope.lastChild.value===z.ID);
-  const update=()=>{
-    target.lastChild.disabled=chosen().length>1;
-    if(target.lastChild.disabled)target.lastChild.value='zone';
-    hosts.hidden=target.lastChild.value==='zone';
-    hosts.lastChild.required=!hosts.hidden;
-    hosts.lastChild.placeholder='app.'+zoneName(chosen()[0]);
-    status.replaceChildren();
-  };
-  scope.lastChild.onchange=target.lastChild.onchange=update;
-  update();
-  function renderChips(){
-    chips.replaceChildren(...[...selected].map(code=>{
-      const b=btn(labels.get(code)+' ×',()=>{selected.delete(code);renderChips();picker.lastChild.focus();});
-      b.setAttribute('aria-label','Remove '+labels.get(code));
+const accessActions={block:'Block',managed_challenge:'Managed Challenge',challenge:'Interactive Challenge'};
+const continents={AF:'Africa',AN:'Antarctica',AS:'Asia',EU:'Europe',NA:'North America',OC:'Oceania',SA:'South America'};
+function accessSelector(label,options,initial,changed){
+  const input=field(label,label,'','text',[['','Choose…'],...options]),chips=div('controls');
+  const selected=new Map(options), values=new Set(initial||[]);
+  function draw(){
+    chips.replaceChildren(...[...values].map(v=>{
+      const b=btn((selected.get(v)||v)+' ×',()=>{values.delete(v);draw();changed();input.lastChild.focus();});
+      b.setAttribute('aria-label','Remove '+(selected.get(v)||v));
       return b;
     }));
   }
-  picker.lastChild.onchange=()=>{
-    if(picker.lastChild.value)selected.add(picker.lastChild.value);
-    picker.lastChild.value='';
-    renderChips();
+  input.lastChild.onchange=()=>{
+    if(input.lastChild.value)values.add(input.lastChild.value);
+    input.lastChild.value='';
+    draw();changed();
   };
-  const review=btn('Review restriction',async()=>{
-    if(!selected.size){status.textContent='Select at least one country.';picker.lastChild.focus();return;}
-    const Hosts=hosts.hidden?[]:hosts.lastChild.value.split(',').map(h=>h.trim().toLowerCase());
-    const targets=chosen(), Countries=[...selected], Mode=mode.lastChild.value;
-    if(Hosts.some(h=>!h||!(h===targets[0].Name||h.endsWith('.'+targets[0].Name)))){
-      status.textContent='Enter exact hostnames in '+zoneName(targets[0])+'.';hosts.lastChild.focus();return;
-    }
-    const summary=(Mode==='only'?'Block every country except ':'Block ')+Countries.map(c=>labels.get(c)).join(', ')+
-      ' on '+(Hosts.length?Hosts.join(', '):targets.map(zoneName).join(', ')+' including all subdomains');
-    if(!confirm(summary+'?\n\nThis adds a live Cloudflare rule. It can block your own access, API clients and webhooks. Existing rules still apply.'))return;
-    await run(targets,'POST',{Mode,Countries,Hosts,WholeZone:!Hosts.length});
-  });
-  review.className='primary';
-  const reload=btn('Refresh rules',()=>run(zones,'GET'));
-  const editor=panel('Country restrictions',
-    hint('Cloudflare applies these rules to proxied requests, including APIs and webhooks. Trusted IPs in this dashboard do not bypass them.'),
-    div('fields',scope,target),hosts,div('fields',mode,picker),chips,
-    hint('Allow only also blocks unknown locations. Each restriction adds a rule. To change one, remove it and create a replacement.'),
-    review,status);
-  const inventory=panel('Rules managed by GoAccess',hint('Requires Zone WAF Edit on each selected zone. Use Cloudflare to review other rules and their order.'),reload,results);
-  const rows=new Map(zones.map(z=>[z.ID,div('country-zone',zoneName(z)+' · Loading…')]));
-  results.append(...rows.values());
-  function render(z,rules){
-    rows.get(z.ID).replaceChildren(node('strong',{},zoneName(z)),...(!rules.length?[hint('No GoAccess country restrictions.')]:[]),
-      ...rules.map(r=>{
-        const remove=btn('Remove',()=>{
-          if(confirm('Remove this Cloudflare block from '+zoneName(z)+'?\n'+r.expression))run([z],'DELETE',{ID:r.id,Ref:r.ref});
+  draw();
+  return {element:div('access-picker',input,chips),read:()=>[...values]};
+}
+function accessSummary(d){
+  const where=[...(d.Countries||[]),...(d.Continents||[]).map(c=>continents[c]),
+    ...[...(d.Cities||[]),...(d.Regions||[])].map(v=>v+' ('+d.LocationCountry+')'),...(d.ASNs||[]).map(a=>'AS'+a)];
+  const except=[...(d.ExceptPaths||[]),...(d.ExceptCountries||[]),...(d.ExceptIPs||[]),...(d.VerifiedBots?['verified bots']:[])];
+  return div('access-summary',node('strong',{},(d.Disabled?'Disabled · ':'')+accessActions[d.Action]+(d.Mode==='only'?' outside ':' · ')+where.join(', ')),
+    hint([d.Hosts?.join(', ')||'Entire zone and subdomains',d.Paths?.join(', ')||'All paths',d.Methods?.join(', ')||'All methods'].join(' · ')),
+    except.length>0&&hint('Exceptions · '+except.join(', ')));
+}
+// Conservative overlap check for rules this dashboard understands.
+function accessOverlap(a,b){
+  if(!a||a.Disabled||a.ID===b.ID)return false;
+  const common=(xs,ys,match)=>!xs?.length||!ys?.length||xs.some(x=>ys.some(y=>match(x,y)||match(y,x)));
+  if(!common(a.Methods,b.Methods,(x,y)=>x===y)||
+    !common(a.Hosts,b.Hosts,(x,y)=>x===y||x.startsWith('*.')&&y.endsWith(x.slice(1)))||
+    !common(a.Paths,b.Paths,(x,y)=>x===y||x.endsWith('*')&&y.startsWith(x.slice(0,-1))))return false;
+  const covers=(p,x)=>p===x||p.endsWith('*')&&x.startsWith(p.slice(0,-1));
+  if([a,b].some(rule=>(rule===a?b:a).Paths?.length&&(rule===a?b:a).Paths.every(x=>rule.ExceptPaths?.some(p=>covers(p,x)))))return false;
+  const simple=r=>!r.Continents?.length&&!r.ASNs?.length&&!r.LocationCountry;
+  const applies=(r,c)=>!r.ExceptCountries?.includes(c)&&(r.Mode==='only'?!r.Countries?.includes(c):r.Countries?.includes(c));
+  return !simple(a)||!simple(b)||(a.Mode==='only'&&b.Mode==='only')||countries.some(c=>applies(a,c)&&applies(b,c));
+}
+function accessImpact(p){
+  return div('access-impact',facts({'Requests affected':count(p.Matches),'Unique IPs':count(p.Unique),'Countries':count(p.Countries),
+    'Trusted IPs':count(p.Trusted),'Possible webhooks':count(p.Webhooks),'Missing data':count(p.Unknown)}),
+    hint((p.Limited?'Limited to the newest ':'Scanned ')+count(p.Scanned)+' public requests in this zone over the last 7 days.'),
+    p.Examples?.length>0&&node('details',{},node('summary',{},'Inspect recent matches ('+p.Examples.length+')'),
+      table('Affected requests',['Time','Visitor','Request','Country','Status'],p.Examples.map(r=>[time(r.Time),visitor(r.IP),r.Method+' '+r.Service+r.Path,r.Country||'Unknown',r.Status]))),
+    node('details',{},node('summary',{},'Cloudflare expression'),node('code',{},p.Expression)));
+}
+function countryPanels(zones){
+  if(!zones.length)return [panel('Access rules',hint('Select individual Cloudflare zones in Integration settings. An account alone cannot target a domain.'))];
+  const route='firewall/countries', name=z=>z.Name||z.ID, inventory=new Map();
+  const status=node('p',{role:'status'}),rows=new Map(zones.map(z=>[z.ID,div('country-zone')]));
+  const create=btn('New access rule',()=>edit()),reload=btn('Refresh rules',()=>load());
+  create.className='primary';
+  const list=div('country-results',...rows.values());
+  const expression=r=>node('details',{},node('summary',{},'Cloudflare expression'),node('code',{},r.expression));
+  function render(z,result){
+    inventory.set(z.ID,result);
+    const {Rules,Drafts,Used}=result;
+    rows.get(z.ID).replaceChildren(div('section-row',node('h3',{},name(z)),node('span',{class:Used>=5?'bad':''},Used+' of 5 Free rules used')),
+      ...(!Rules.length?[hint('No GoAccess access rules.')]:[]),
+      ...Rules.map(r=>{
+        const d=Drafts[r.id];
+        const remove=btn('Remove',async()=>{
+          if(confirm('Remove this rule from '+name(z)+'?\n'+r.expression))await change(z,'DELETE',{ID:r.id,Ref:r.ref});
         });
-        const [first,second]=r.expression.split(' and '), expr=second||first;
-        const values=str=>[...str.matchAll(/"([^"]+)"/g)].map(m=>m[1]);
-        return div('country-entry',div('',(r.enabled?'':'Disabled · ')+(expr.startsWith('not ')?'Allow only ':'Block ')+values(expr).map(c=>labels.get(c)||c).join(', '),
-          hint(second?values(first).join(', '):'Entire zone and subdomains'),
-          node('details',{},node('summary',{},'Cloudflare expression'),node('code',{},r.expression))),remove);
-      }));
+        const toggle=btn(r.enabled?'Disable':'Enable',async()=>{
+          if(confirm((r.enabled?'Disable':'Enable')+' this '+accessActions[r.action]+' rule on '+name(z)+'?\n'+r.expression))await change(z,'PATCH',{...d,Disabled:r.enabled});
+        });
+        return div('country-entry',div('',d?accessSummary(d):hint('Review this rule in Cloudflare.'),expression(r)),
+          div('controls',d&&btn('Edit',()=>edit(d)),d&&toggle,remove));
+      }),
+      ...(Used>Rules.length?[hint((Used-Rules.length)+' other Cloudflare rules count toward this zone’s limit. Review their order in Cloudflare.')]:[]));
   }
-  async function run(targets,method,body){
-    review.disabled=reload.disabled=true;
-    results.inert=true;
-    status.replaceChildren();
+  function busy(value){create.disabled=reload.disabled=value;list.inert=value;}
+  async function change(z,method,body){
+    busy(true);status.textContent='Updating '+name(z)+'…';
     try{
-      for(const z of targets){
-        const line=div('',zoneName(z)+' · Contacting Cloudflare…');
-        if(method!=='GET')status.append(line);
-        try{
-          const rules=await data(route,body?{}:{scope:z.ID},method,body?{Zone:z.ID,...body}:undefined);
-          render(z,rules);
-          line.textContent=zoneName(z)+(method==='DELETE'?' · Removed':' · Added');
-        }catch(e){
-          const message=zoneName(z)+' · '+e.message+' · Refresh rules to verify the current state.';
-          line.className='bad';
-          rows.get(z.ID).replaceChildren(node('span',{class:'bad'},message));
-          line.textContent=message;
-        }
-      }
-    }finally{results.inert=false;review.disabled=reload.disabled=false;}
+      render(z,await data(route,{},method,{...body,Zone:z.ID,Inventory:true}));
+      status.textContent=name(z)+' · Rule '+(method==='DELETE'?'removed':'updated')+'.';
+    }catch(e){status.textContent=e.message+' Refresh before retrying.';}
+    finally{busy(false);}
   }
-  run(zones,'GET');
-  return [editor,inventory];
+  async function load(){
+    busy(true);status.textContent='';
+    for(const z of zones){
+      rows.get(z.ID).textContent=name(z)+' · Loading…';
+      try{render(z,await data(route,{scope:z.ID,inventory:1}));}
+      catch(e){inventory.delete(z.ID);rows.get(z.ID).textContent=name(z)+' · '+e.message;}
+    }
+    busy(false);
+  }
+  function edit(current){
+    const d=current||{},dialog=node('dialog',{class:'rule-editor access-editor','aria-labelledby':'access-title'});
+    const output=div('access-review'),error=node('div',{role:'alert'}),body=div('editor-body');
+    const fields={},options=countryOptions();
+    function invalidate(){output.replaceChildren();error.textContent='';}
+    const pick=(key,label,choices=options)=>{
+      const obj=accessSelector(label,choices,d[key],invalidate);
+      fields[key]=obj.read;
+      return obj.element;
+    };
+    const text=(key,label,example)=>{
+      const el=field(key,label,(d[key]||[]).join(', '));
+      el.lastChild.placeholder=example;
+      el.lastChild.maxLength=4096;
+      fields[key]=()=>el.lastChild.value.split(',').map(x=>x.trim()).filter(Boolean);
+      return el;
+    };
+    const select=(key,label,initial,choices)=>{
+      const el=field(key,label,d[key]||initial,'text',choices);
+      fields[key]=()=>el.lastChild.value;
+      return el;
+    };
+    const zoneFields=zones.map(z=>field(z.ID,name(z),current?z.ID===d.Zone:zones.length===1,'checkbox'));
+    const chosen=()=>zones.filter((z,i)=>zoneFields[i].lastChild.checked);
+    const scope=div('access-zones',zoneFields);
+    const all=btn('Select all',()=>{for(const el of zoneFields)el.lastChild.checked=true;invalidate();});
+    const hosts=text('Hosts','Hostnames','app.example.org, *.private.example.org');
+    const coverage=field('coverage','Coverage',d.Hosts?.length?'hosts':'all','text',[['all','Entire zones, including subdomains'],['hosts','Specific hostnames']]);
+    coverage.lastChild.onchange=()=>{hosts.hidden=coverage.lastChild.value==='all';};
+    coverage.lastChild.onchange();
+    const mode=select('Mode','Apply action to','block',[['block','Matching visitors'],['only','Everyone except matches']]);
+    const action=select('Action','Action','block',Object.entries(accessActions));
+    const bots=field('bots','Exclude Cloudflare verified bots',d.VerifiedBots,'checkbox');
+    const ips=text('ExceptIPs','IP addresses and CIDR ranges','192.0.2.10, 2001:db8::/48');
+    const trust=btn('Add trusted IPs',async()=>{
+      trust.disabled=true;
+      try{
+        const trusted=await data('firewall/trusted');
+        ips.lastChild.value=[...new Set([...fields.ExceptIPs(),...trusted.map(t=>t.Target)])].join(', ');
+        invalidate();
+        if(!trusted.length)error.textContent='No trusted IPs are configured.';
+      }catch(e){error.textContent=e.message;}finally{trust.disabled=false;}
+    });
+    const grid=(...items)=>div('rule-grid',...items);
+    const section=title=>node('h3',{},title);
+    const more=(title,open,...items)=>node('details',{open:open?'':null},node('summary',{},title),...items);
+    const methods='GET POST PUT PATCH DELETE HEAD OPTIONS PROPFIND REPORT MOVE COPY MKCOL LOCK UNLOCK'.split(' ').map(v=>[v,v]);
+    body.append(current?node('strong',{},name(chosen()[0])):div('',div('section-row',node('strong',{},'Managed zones'),zones.length>1&&all),scope),
+      grid(coverage,hosts),hint('For specific hosts, select one zone. A leading *. covers subdomains only. Separate multiple entries with commas.'),
+      section('Visitor match'),grid(mode,action),grid(pick('Countries','Add a country'),pick('Continents','Add a continent',Object.entries(continents))),
+      hint('A visitor can match any selected location or network. “Everyone except matches” includes unknown locations.'),
+      more('Regions, cities and networks',d.LocationCountry||d.ASNs?.length,
+        select('LocationCountry','Country for regions and cities','',[['','Choose…'],...options]),
+        grid(text('Regions','Province or state codes','ON, QC'),text('Cities','City names','Toronto, Ottawa')),
+        text('ASNs','Network numbers (ASNs)','64500, 64501'),
+        hint('Use uppercase region codes and exact city names. Location estimates can be inaccurate. Cloudflare checks availability for your zone before saving.')),
+      more('Paths and HTTP methods',d.Paths?.length||d.Methods?.length,
+        text('Paths','Include paths','/login, /admin/*'),pick('Methods','Add a method',methods),
+        hint('Blank includes all paths and methods. Use a trailing * for a prefix. Challenges can interrupt APIs, sync clients and webhooks.')),
+      more('Exceptions',d.ExceptPaths?.length||d.ExceptIPs?.length||d.ExceptCountries?.length||d.VerifiedBots,
+        grid(text('ExceptPaths','Exclude paths','/api/webhook/*, /status'),pick('ExceptCountries','Exclude a country')),
+        ips,div('controls',trust,bots),
+        hint('Trusted IPs are copied once and shared with Cloudflare when checked or saved. Exceptions affect only this rule. Avoid entering secret webhook URLs.')),
+      output);
+    function draft(){
+      const v=Object.fromEntries(Object.entries(fields).map(([k,fn])=>[k,fn()]));
+      if(!chosen().length)throw Error('Select at least one zone.');
+      v.WholeZone=hosts.hidden;
+      v.Hosts=hosts.hidden?[]:v.Hosts.map(h=>h.toLowerCase());
+      if(!hosts.hidden&&(chosen().length!==1||!v.Hosts.length))throw Error('Select one zone and enter its hostnames.');
+
+      if(v.LocationCountry&&!v.Regions.length&&!v.Cities.length)throw Error('Add a region or city.');
+      if(v.Countries.includes(v.LocationCountry))throw Error('Remove the entire country from the match to narrow it by city or region.');
+      if(v.ExceptCountries.some(c=>v.Countries.includes(c)))throw Error('A country appears in both the match and the exceptions.');
+      if(v.Paths.some(p=>v.ExceptPaths.some(x=>x===p||x.endsWith('*')&&p.startsWith(x.slice(0,-1)))))throw Error('An included path is fully excluded. Review your exceptions.');
+      v.VerifiedBots=bots.lastChild.checked;
+      return {...v,Disabled:!!d.Disabled,ID:d.ID,Ref:d.Ref};
+    }
+    const cancel=btn('Cancel',()=>dialog.close()),preview=btn('Preview impact',()=>review(false)),save=btn('Review & save',()=>review(true));
+    save.className='primary';
+    let running=false;
+    dialog.oncancel=e=>{if(running)e.preventDefault();};
+    async function review(check){
+      if(running||trust.disabled)return;
+      invalidate();
+      let v;
+      try{v=draft();}catch(e){error.textContent=e.message;return;}
+      const method=current?'PATCH':'POST',targets=chosen(),ready=[];
+      const lock=on=>{running=body.inert=preview.disabled=cancel.disabled=save.disabled=on;};
+      lock(true);
+      const title=node('h3',{tabindex:-1},check?'Checking Cloudflare…':'Estimating impact…');
+      output.append(title,accessSummary(v));
+      title.scrollIntoView({block:'start'});
+      for(const z of targets){
+        const row=div('access-result',node('strong',{},name(z)));
+        output.append(row);
+        const existing=Object.values(inventory.get(z.ID)?.Drafts||{}).filter(Boolean);
+        const other=existing.filter(o=>accessOverlap(o,v));
+        const compatible=existing.find(o=>!current&&!o.Disabled&&o.Mode==='block'&&v.Mode==='block'&&o.Action===v.Action&&
+          !o.LocationCountry&&!v.LocationCountry&&o.VerifiedBots===v.VerifiedBots&&
+          ['Hosts','Methods','Paths','ExceptPaths','ExceptIPs','ExceptCountries'].every(key=>
+            JSON.stringify([...(o[key]||[])].sort())===JSON.stringify([...v[key]].sort())));
+        if(compatible&&targets.length===1){
+          row.append(hint('Save a rule slot by adding these matches to the existing rule with the same coverage and exceptions.'),
+            accessSummary(compatible),btn('Combine in editor',()=>{
+              const merged={...compatible};
+              for(const key of ['Countries','Continents','ASNs'])merged[key]=[...new Set([...(compatible[key]||[]),...v[key]])];
+              dialog.close();edit(merged);
+            }));
+        }
+        if(other.length)row.append(node('details',{open:''},node('summary',{},'Possible overlap with '+other.length+' active rule(s)'),
+          hint('These rules share host and method coverage. A broader block can override an exception.'),other.map(accessSummary)));
+        const request={...v,Zone:z.ID};
+        try{
+          if(check){
+            const res=await data(route,{},method,{...request,Check:true});
+            if(!res.Valid)throw Error('Cloudflare validation was not confirmed.');
+            row.append(hint('Cloudflare validation passed.'),expression({expression:res.Expression}));
+            ready.push({z,row,request});
+          }else row.append(accessImpact(await data('firewall/access-preview',{},'POST',request)));
+        }catch(e){row.append(node('p',{class:'bad'},e.message));}
+      }
+      title.textContent=check?'Review changes':'Estimated impact · Last 7 days';
+      if(!check)output.append(hint('Only retained origin traffic is included. Verified bots cannot be identified locally. Missing fields count as unmatched. Other firewall rules are ignored.'));
+      if(check&&ready.length===targets.length){
+        const apply=btn((current?'Update rule':'Create rule')+' in Cloudflare',async()=>{
+          lock(true);apply.remove();
+          let failed=false;
+          for(const {z,row,request} of ready){
+            try{
+              const result=await data(route,{},method,{...request,Inventory:true});
+              render(z,result);
+              row.append(node('strong',{},'Saved'));
+              if(!current)zoneFields[zones.indexOf(z)].lastChild.checked=false;
+            }catch(e){failed=true;row.append(node('p',{class:'bad'},e.message));}
+          }
+          lock(false);
+          if(failed){error.textContent='Some changes failed. Verify results before retrying.';return;}
+          status.textContent='Saved in '+targets.map(name).join(', ')+'.';
+          dialog.close();
+        });
+        apply.className='primary';
+        output.append(hint(d.Disabled?'This rule will stay disabled.':'This changes live traffic. Check your own access, APIs and webhooks first.'),apply);
+      }else if(check)output.append(hint('No changes saved. Resolve validation errors before continuing.'));
+      lock(false);title.focus();
+    }
+    const form=node('form',{},node('h2',{id:'access-title'},current?'Edit access rule':'New access rule'),body,
+      div('controls editor-footer',error,cancel,preview,save));
+    form.onsubmit=e=>e.preventDefault();
+    form.oninput=invalidate;
+    dialog.append(form);document.body.append(dialog);dialog.onclose=()=>dialog.remove();dialog.showModal();
+  }
+  load();
+  return [node('section',{},div('section-row',node('h2',{},'Access rules'),div('controls',reload,create)),
+    hint('Manage proxied traffic with Cloudflare custom rules. Combine locations and exceptions in one rule per zone. Requires Zone WAF Edit.'),status,list)];
 }
 async function firewallPage(){
   const tab=state.tab||'blocks';
@@ -1687,9 +1842,9 @@ async function firewallPage(){
     const result=await data('firewall/cleanup',{},'POST',{Confirm:true});
     status.textContent=result.Remaining?'Cleanup queued for '+result.Remaining+' managed automated blocks.':'No managed automated blocks remain.';
   });
-  const tabs=[['blocks','Blocks'],['trusted','Trusted IPs'],['automation','Automation'],['countries','Country restrictions'],['audit','Audit history'],['executions','Execution history']];
+  const tabs=[['blocks','Blocks'],['trusted','Trusted IPs'],['automation','Automation'],['countries','Access rules'],['audit','Audit history'],['executions','Execution history']];
   if(result.SecurityActivity)tabs.push(['activity','Upstream security activity']);
-  const top=[heading('Firewall','Manage Cloudflare IP blocks and country restrictions.',result.Configured&&sync,
+  const top=[heading('Firewall','Manage Cloudflare IP blocks and access rules.',result.Configured&&sync,
     link('Integration settings',url('settings')+'#cloudflare','button')),
     subnav('Firewall views',tabs.map(([key,label])=>[key,label,url('firewall',key===tab?state:key==='blocks'?{}:{tab:key})]),tab),status,
     result.Health.length?panel('Synchronization',table('Cloudflare scope health',['Scope','Last verified','Status'],
