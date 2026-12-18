@@ -260,7 +260,12 @@ try{
     automationRule={...draft,ID:7};
     return route.fulfill({json:automationRule});
   });
+  await page.route('**/api/v1/firewall/automation',route=>route.fulfill({json:{Queued:0,Dropped:0,Items:[
+    {Time:1700000000,IP:'8.8.8.8',Rules:[{Name:'Geo test',Window:300,Severity:2,Occurrences:4,Logic:'AND',Outcome:'Conditions not met',
+      Checks:[{Field:'country',Value:'CA',Observed:'GB',Met:false}]}]}]}}));
   await go(automationURL);
+  await page.getByText('0 of 1 met · All required').click();
+  await visible(page.getByText('Observed GB'));
   const newRule=page.getByRole('button',{name:'New rule'});
   const editor=page.getByRole('dialog');
   await newRule.click();
@@ -278,9 +283,11 @@ try{
   await visible(editor.getByText('Fixture rule rejected'));
   assert.equal(await editor.getByRole('combobox',{name:'Country',exact:true}).inputValue(),'CA');
   await editor.getByLabel('Rule name').fill('Probe check');
+  await editor.getByRole('combobox',{name:'Block duration',exact:true}).selectOption('0');
   await editor.getByLabel('Rule mode').selectOption('dry');
   await editor.getByText('Create rule').click();
   await visible(page.getByText('Probe check saved.'));
+  assert.equal(automationRule.Duration,0);
   assert.equal(automationRule.Window,301);
   assert.equal(automationRule.Enabled,true);
   assert.equal(automationRule.DryRun,true);
@@ -307,6 +314,25 @@ try{
   await page.getByRole('button',{name:'Delete',exact:true}).click();
   await visible(page.getByText('Probe check deleted.'));
   assert.equal(automationRule,null);
+  const changes=[];
+  await page.route('**/api/v1/firewall/countries*',route=>{
+    const req=route.request();
+    if(req.method()!=='GET')changes.push(req.postDataJSON());
+    return route.fulfill({json:req.method()==='POST'?[{id:'fixture',ref:'geo',expression:'(ip.src.country in {"CA"})',enabled:true}]:[]});
+  });
+  await page.setViewportSize({width:375,height:720});
+  await go('/investigate/firewall?tab=countries');
+  await page.getByLabel('Add a country').selectOption('CA');
+  page.once('dialog',d=>d.accept());
+  await page.getByText('Review restriction').click();
+  await visible(page.getByText('Entire zone and subdomains',{exact:true}));
+  assert.deepEqual(changes[0],{Zone:zone.ID,Mode:'block',Countries:['CA'],Hosts:[],WholeZone:true});
+  page.once('dialog',d=>d.accept());
+  await page.getByRole('button',{name:'Remove',exact:true}).click();
+  await visible(page.getByText('No GoAccess country restrictions.'));
+  assert.equal(changes[1].Ref,'geo');
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.setViewportSize({width:1440,height:950});
   await page.route('**/api/v1/firewall/status?*',route=>{
     const params=new URL(route.request().url()).searchParams;
     const ips=params.get('ips'), ip=params.get('ip');

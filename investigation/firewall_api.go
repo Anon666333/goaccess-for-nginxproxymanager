@@ -41,7 +41,7 @@ func (s *Server) serveFirewall(w http.ResponseWriter, r *http.Request, route str
 	write := r.Method != http.MethodGet && r.Method != http.MethodHead
 	// Reads use immutable SQLite snapshots. Cloudflare operations are serialized and
 	// rejected promptly while a worker holds the slot.
-	if write || route == "firewall/activity" {
+	if write || route == "firewall/activity" || route == "firewall/countries" {
 		if !f.lock.TryLock() {
 			fail(w, 429, "Firewall is busy; retry shortly")
 			return
@@ -96,6 +96,11 @@ func (f *firewall) read(ctx context.Context, r *http.Request, route string, cfg 
 		return nil, err
 	}
 	switch route {
+	case "firewall/countries":
+		if !operator {
+			return nil, errors.New("Operator required")
+		}
+		return f.countries(ctx, cfg, secrets.Cloudflare, "", "GET", countryInput{Zone: q.Get("scope")})
 	case "firewall/settings":
 		if !operator {
 			return nil, errors.New("Operator required")
@@ -318,6 +323,13 @@ type firewallMutation struct {
 
 func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, cfg firewallConfig, secrets firewallSecrets, actor string) (any, error) {
 	ctx := r.Context()
+	if route == "firewall/countries" {
+		var in countryInput
+		if !readJSON(w, r, &in) {
+			return nil, errResponseWritten
+		}
+		return f.countries(ctx, cfg, secrets.Cloudflare, actor, r.Method, in)
+	}
 	if route == "firewall/automation" && r.Method == http.MethodPost {
 		var input struct{ Automation, AutoReputation bool }
 		if !readJSON(w, r, &input) {
@@ -426,7 +438,7 @@ func (f *firewall) mutate(w http.ResponseWriter, r *http.Request, route string, 
 		return nil, f.audit(ctx, actor, "settings", firewallScope{}, "", "", "accepted")
 	}
 	if route == "firewall/rules" {
-		var rule firewallAutomation
+		rule := firewallAutomation{Duration: -1}
 		if !readJSON(w, r, &rule) {
 			return nil, errResponseWritten
 		}

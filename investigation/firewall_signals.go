@@ -139,7 +139,7 @@ func (a firewallAutomation) validate(cfg firewallConfig) error {
 	if clean(a.Name, 80) != a.Name || a.Name == "" || (a.Logic != "AND" && a.Logic != "OR") ||
 		a.Window < 60 || a.Window > 3600 || a.Cooldown < 60 || a.Cooldown > 86400 ||
 		a.Hourly < 1 || a.Hourly > 60 || a.Daily < a.Hourly || a.Daily > 250 ||
-		a.Duration < 60 || a.Duration > 365*86400 || len(a.Conditions) == 0 || len(a.Conditions) > 12 {
+		(a.Duration != 0 && a.Duration < 60) || a.Duration > 365*86400 || len(a.Conditions) == 0 || len(a.Conditions) > 12 {
 		return errors.New("Invalid automation name, logic, conditions, window, cooldown, duration or limits")
 	}
 	if _, err := findScope(cfg, a.Kind, a.Scope); err != nil {
@@ -308,7 +308,67 @@ type automationEvaluation struct {
 	Rules                  []automationDecision
 }
 
+type conditionResult struct {
+	firewallCondition
+	Observed string
+	Met      bool
+}
+
+func (e automationEvidence) check(c firewallCondition) conditionResult {
+	r := conditionResult{firewallCondition: c, Met: e.matches(c)}
+	switch c.Field {
+	case "severity":
+		r.Observed = strconv.Itoa(e.severity)
+	case "occurrences":
+		r.Observed = strconv.Itoa(e.occurrences)
+	case "request_rate":
+		r.Observed = strconv.FormatFloat(float64(e.requests*60)/float64(e.window), 'f', 3, 64) + " (" + strconv.Itoa(e.requests) + " requests)"
+	case "failed_auth":
+		r.Observed = strconv.Itoa(e.failedAuth)
+	case "suspicious_endpoints":
+		r.Observed = strconv.Itoa(e.suspicious)
+	case "targeted_services":
+		r.Observed = strconv.Itoa(e.services)
+	case "country":
+		r.Observed = e.latest.Country
+	case "asn":
+		if e.latest.ASN != 0 {
+			r.Observed = strconv.FormatUint(uint64(e.latest.ASN), 10)
+		}
+	case "provider":
+		r.Observed = e.latest.Provider
+	case "ip":
+		r.Observed = e.latest.IP
+	case "reputation":
+		r.Observed = "No current score"
+		if e.reputation.Checked > 0 {
+			r.Observed = strconv.Itoa(e.reputation.AbuseConfidenceScore)
+		}
+	case "detection":
+		var names []string
+		for name := range e.detection {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		r.Observed = strings.Join(names, ", ")
+		if r.Observed == "" {
+			r.Observed = "No detections"
+		}
+	case "watchlist", "user_agent":
+		r.Observed = "No match"
+		if r.Met {
+			r.Observed = "Match found"
+		}
+	}
+	if r.Observed == "" {
+		r.Observed = "Unavailable"
+	}
+	return r
+}
+
 type automationDecision struct {
+	Logic                         string
+	Checks                        []conditionResult
 	Name, Outcome, Detail         string
 	Window, Occurrences, Severity int
 }
@@ -390,7 +450,7 @@ func (f *firewall) evaluateIP(ctx context.Context, cfg firewallConfig, secrets f
 }
 
 func (f *firewall) evaluateRule(ctx context.Context, cfg firewallConfig, secrets firewallSecrets, ip string, rule firewallAutomation, windows map[int]automationEvidence, rep reputation, execute bool) (decision automationDecision) {
-	decision = automationDecision{Name: rule.Name, Window: rule.Window}
+	decision = automationDecision{Name: rule.Name, Window: rule.Window, Logic: rule.Logic}
 	if !rule.Enabled {
 		decision.Outcome = "Disabled"
 		return
@@ -421,7 +481,9 @@ func (f *firewall) evaluateRule(ctx context.Context, cfg firewallConfig, secrets
 	matched := []string{}
 	unmatched := []string{}
 	for _, c := range rule.Conditions {
-		if e.matches(c) {
+		check := e.check(c)
+		decision.Checks = append(decision.Checks, check)
+		if check.Met {
 			matched = append(matched, c.Field)
 		} else {
 			unmatched = append(unmatched, c.Field)

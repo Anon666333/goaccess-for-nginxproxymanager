@@ -1251,6 +1251,7 @@ function bounded(key,label,value,max,min=1){
 function timeChoice(key,label,value,max){
   const choices=[[60,'1 minute'],[300,'5 minutes'],[600,'10 minutes'],[900,'15 minutes'],[1800,'30 minutes'],
     [3600,'1 hour'],[21600,'6 hours'],[43200,'12 hours'],[86400,'1 day'],[604800,'7 days'],[2592000,'30 days']].filter(([v])=>v<=max);
+  if(key==='Duration')choices.push([0,'Permanent']);
   const preset=choices.some(([v])=>v===value);
   const choice=field(key,label,preset?value:'custom','text',[...choices,['custom','Custom…']]);
   const seconds=bounded(key+'Seconds',label+' · Seconds (60–'+count(max)+')',value,max,60);
@@ -1425,6 +1426,7 @@ function ruleEditor(current,config,commit){
       Enabled:v.get('Mode')!=='off',DryRun:v.get('Mode')!=='live',Notify:v.has('Notify'),
       Hourly:Number(v.get('Hourly')),Daily:Number(v.get('Daily'))};
     for(const key of ['Duration','Window','Cooldown'])rule[key]=Number(v.get(key+'Seconds')??v.get(key));
+    if(rule.Enabled&&!rule.DryRun&&rule.Duration===0&&!confirm('Matching IPs will stay blocked until removed. Save this permanent block rule?'))return;
     rule.Conditions=[...conditions.children].map(row=>({
       Field:row.querySelector('[name=Field]').value,Value:row.querySelector('[name=Value]')?.value||'',
       Minimum:Number(row.querySelector('[name=Minimum]')?.value||0)
@@ -1482,7 +1484,7 @@ function automationPanel(rules,result,activity,refreshStatus){
       change.disabled=!scopes.length;
       return div('rule-item',div('',node('strong',{},r.Name),hint(scope?scopeLabel(scope):'Scope no longer managed')),
         node('span',{},r.Conditions.length===1?conditionTypes[r.Conditions[0].Field]:r.Conditions.length+' conditions'),
-        node('strong',{class:r.Enabled&&!r.DryRun?'bad':''},!r.Enabled?'Disabled':r.DryRun?'Dry run':'Can block'),div('controls',change,remove));
+        node('strong',{class:r.Enabled&&!r.DryRun?'bad':''},!r.Enabled?'Disabled':r.DryRun?'Dry run':r.Duration===0?'Permanent block':'Can block'),div('controls',change,remove));
     }));
     if(!scopes.length)list.append(node('p',{class:'hint'},'To create a rule, ',link('choose a managed Cloudflare account or zone',url('settings')+'#cloudflare'),'.'));
     else if(!rules.length)list.append(hint('No rules yet. Start with a dry run to see which IPs match before you allow blocking.'));
@@ -1502,6 +1504,18 @@ function firewallPagination(more){
   const offset=Number(state.offset||0);
   return div('controls',offset>0&&go('Previous','firewall',{...state,offset:Math.max(0,offset-100)}),more&&go('Next','firewall',{...state,offset:offset+100}));
 }
+function evaluationOutcome(rule){
+  const checks=rule.Checks||[], missed=checks.filter(c=>!c.Met);
+  const outcome=node('strong',{},rule.Outcome);
+  if(!checks.length)return div('',outcome,rule.Detail&&div('hint',rule.Detail));
+  const expected=c=>c.Field==='watchlist'?'Any entry':c.Field==='severity'?'At least '+severityName(c.Minimum):
+    numericConditions.includes(c.Field)?'At least '+c.Minimum:c.Value;
+  return div('evaluation',outcome,
+    rule.Outcome==='Block not confirmed'&&hint(rule.Detail),
+    node('details',{},node('summary',{},(checks.length-missed.length)+' of '+checks.length+' met · '+(rule.Logic==='AND'?'All required':'Any required')),
+      ...checks.map(c=>div('',node('strong',{class:c.Met?'':'bad'},(c.Met?'Met':'Missed')+' · '+conditionTypes[c.Field]),
+        hint('Required '+expected(c)),hint('Observed '+(c.Field==='severity'?severityName(Number(c.Observed)):c.Observed))))));
+}
 function evaluationResults(items){
   return table('Automation evaluations',['Time','IP address','AbuseIPDB','Rule','Local evidence','Outcome'],items.flatMap(item=>{
     const timeAndIP=[time(item.Time),visitor(item.IP),item.Reputation||'—'];
@@ -1510,7 +1524,7 @@ function evaluationResults(items){
       ...(item.Rules||[]).map(rule=>[...timeAndIP,rule.Name,
         rule.Severity?count(rule.Occurrences)+' signaled · '+severityName(rule.Severity)+' · '+rule.Window+'s':
           rule.Outcome==='Insufficient local evidence'?count(rule.Occurrences)+' signaled · '+rule.Window+'s':'—',
-        div('',node('strong',{},rule.Outcome),rule.Detail&&div('hint',rule.Detail))])
+        evaluationOutcome(rule)])
     ];
   }));
 }
@@ -1567,9 +1581,103 @@ function automationControls(result,activity,rules,emergency,cleanup){
 function scopedRule(rule,scopes){
   return (scopes||[]).some(scope=>scope.Kind===rule.Kind&&scope.ID===rule.Scope);
 }
+function countryPanels(zones){
+  if(!zones.length)return [panel('Country restrictions',hint('Select individual Cloudflare zones in Integration settings. An account alone cannot target a domain.'))];
+  const route='firewall/countries', zoneName=z=>z.Name||z.ID;
+  const scope=field('zone','Domain',zones[0].ID,'text',[
+    ...zones.map(z=>[z.ID,zoneName(z)]),...(zones.length>1?[['all','All managed zones']]:[])]);
+  const target=field('target','Coverage','zone','text',[['zone','Entire zone, including subdomains'],['hosts','Specific hostnames']]);
+  const hosts=field('hosts','Exact hostnames, separated by commas');
+  const mode=field('mode','Restriction','block','text',[['block','Block selected countries'],['only','Allow only selected countries']]);
+  const options=countryOptions(), labels=new Map(options);
+  const picker=field('country','Add a country','','text',[['','Choose a country'],...options]);
+  const selected=new Set(), chips=div('controls'), results=div('country-results'), status=div('country-results');
+  status.setAttribute('role','status');
+  const chosen=()=>zones.filter(z=>scope.lastChild.value==='all'||scope.lastChild.value===z.ID);
+  const update=()=>{
+    target.lastChild.disabled=chosen().length>1;
+    if(target.lastChild.disabled)target.lastChild.value='zone';
+    hosts.hidden=target.lastChild.value==='zone';
+    hosts.lastChild.required=!hosts.hidden;
+    hosts.lastChild.placeholder='app.'+zoneName(chosen()[0]);
+    status.replaceChildren();
+  };
+  scope.lastChild.onchange=target.lastChild.onchange=update;
+  update();
+  function renderChips(){
+    chips.replaceChildren(...[...selected].map(code=>{
+      const b=btn(labels.get(code)+' ×',()=>{selected.delete(code);renderChips();picker.lastChild.focus();});
+      b.setAttribute('aria-label','Remove '+labels.get(code));
+      return b;
+    }));
+  }
+  picker.lastChild.onchange=()=>{
+    if(picker.lastChild.value)selected.add(picker.lastChild.value);
+    picker.lastChild.value='';
+    renderChips();
+  };
+  const review=btn('Review restriction',async()=>{
+    if(!selected.size){status.textContent='Select at least one country.';picker.lastChild.focus();return;}
+    const Hosts=hosts.hidden?[]:hosts.lastChild.value.split(',').map(h=>h.trim().toLowerCase());
+    const targets=chosen(), Countries=[...selected], Mode=mode.lastChild.value;
+    if(Hosts.some(h=>!h||!(h===targets[0].Name||h.endsWith('.'+targets[0].Name)))){
+      status.textContent='Enter exact hostnames in '+zoneName(targets[0])+'.';hosts.lastChild.focus();return;
+    }
+    const summary=(Mode==='only'?'Block every country except ':'Block ')+Countries.map(c=>labels.get(c)).join(', ')+
+      ' on '+(Hosts.length?Hosts.join(', '):targets.map(zoneName).join(', ')+' including all subdomains');
+    if(!confirm(summary+'?\n\nThis adds a live Cloudflare rule. It can block your own access, API clients and webhooks. Existing rules still apply.'))return;
+    await run(targets,'POST',{Mode,Countries,Hosts,WholeZone:!Hosts.length});
+  });
+  review.className='primary';
+  const reload=btn('Refresh rules',()=>run(zones,'GET'));
+  const editor=panel('Country restrictions',
+    hint('Cloudflare applies these rules to proxied requests, including APIs and webhooks. Trusted IPs in this dashboard do not bypass them.'),
+    div('fields',scope,target),hosts,div('fields',mode,picker),chips,
+    hint('Allow only also blocks unknown locations. Each restriction adds a rule. To change one, remove it and create a replacement.'),
+    review,status);
+  const inventory=panel('Rules managed by GoAccess',hint('Requires Zone WAF Edit on each selected zone. Use Cloudflare to review other rules and their order.'),reload,results);
+  const rows=new Map(zones.map(z=>[z.ID,div('country-zone',zoneName(z)+' · Loading…')]));
+  results.append(...rows.values());
+  function render(z,rules){
+    rows.get(z.ID).replaceChildren(node('strong',{},zoneName(z)),...(!rules.length?[hint('No GoAccess country restrictions.')]:[]),
+      ...rules.map(r=>{
+        const remove=btn('Remove',()=>{
+          if(confirm('Remove this Cloudflare block from '+zoneName(z)+'?\n'+r.expression))run([z],'DELETE',{ID:r.id,Ref:r.ref});
+        });
+        const [first,second]=r.expression.split(' and '), expr=second||first;
+        const values=str=>[...str.matchAll(/"([^"]+)"/g)].map(m=>m[1]);
+        return div('country-entry',div('',(r.enabled?'':'Disabled · ')+(expr.startsWith('not ')?'Allow only ':'Block ')+values(expr).map(c=>labels.get(c)||c).join(', '),
+          hint(second?values(first).join(', '):'Entire zone and subdomains'),
+          node('details',{},node('summary',{},'Cloudflare expression'),node('code',{},r.expression))),remove);
+      }));
+  }
+  async function run(targets,method,body){
+    review.disabled=reload.disabled=true;
+    results.inert=true;
+    status.replaceChildren();
+    try{
+      for(const z of targets){
+        const line=div('',zoneName(z)+' · Contacting Cloudflare…');
+        if(method!=='GET')status.append(line);
+        try{
+          const rules=await data(route,body?{}:{scope:z.ID},method,body?{Zone:z.ID,...body}:undefined);
+          render(z,rules);
+          line.textContent=zoneName(z)+(method==='DELETE'?' · Removed':' · Added');
+        }catch(e){
+          const message=zoneName(z)+' · '+e.message+' · Refresh rules to verify the current state.';
+          line.className='bad';
+          rows.get(z.ID).replaceChildren(node('span',{class:'bad'},message));
+          line.textContent=message;
+        }
+      }
+    }finally{results.inert=false;review.disabled=reload.disabled=false;}
+  }
+  run(zones,'GET');
+  return [editor,inventory];
+}
 async function firewallPage(){
   const tab=state.tab||'blocks';
-  const route=tab==='automation'?'firewall/health':state.ip?'firewall/status':'firewall/blocks';
+  const route=['automation','countries'].includes(tab)?'firewall/health':state.ip?'firewall/status':'firewall/blocks';
   const result=await data(route,state),scopes=result.Scopes||[],status=node('p',{role:'status'});
   const act=(label,fn)=>{const b=btn(label,async()=>{b.disabled=true;try{await fn();}catch(e){status.textContent=e.message;}finally{b.disabled=false;}});return b;};
   const sync=act('Synchronize',async()=>{await data('firewall/sync',{},'POST',{});status.textContent='Synchronization requested. Refresh to check progress.';});
@@ -1579,14 +1687,15 @@ async function firewallPage(){
     const result=await data('firewall/cleanup',{},'POST',{Confirm:true});
     status.textContent=result.Remaining?'Cleanup queued for '+result.Remaining+' managed automated blocks.':'No managed automated blocks remain.';
   });
-  const tabs=[['blocks','Blocks'],['trusted','Trusted IPs'],['automation','Automation'],['audit','Audit history'],['executions','Execution history']];
+  const tabs=[['blocks','Blocks'],['trusted','Trusted IPs'],['automation','Automation'],['countries','Country restrictions'],['audit','Audit history'],['executions','Execution history']];
   if(result.SecurityActivity)tabs.push(['activity','Upstream security activity']);
-  const top=[heading('Firewall','Cloudflare IP Access Rules for managed accounts and zones.',result.Configured&&sync,
+  const top=[heading('Firewall','Manage Cloudflare IP blocks and country restrictions.',result.Configured&&sync,
     link('Integration settings',url('settings')+'#cloudflare','button')),
     subnav('Firewall views',tabs.map(([key,label])=>[key,label,url('firewall',key===tab?state:key==='blocks'?{}:{tab:key})]),tab),status,
     result.Health.length?panel('Synchronization',table('Cloudflare scope health',['Scope','Last verified','Status'],
       result.Health.map(h=>[scopeLabel(h.Scope),time(h.Checked),h.Error||'Healthy']))):hint('Select managed scopes in Settings to synchronize Cloudflare blocks.')];
   if(tab==='trusted'){mount(...top,trustedPanel(await data('firewall/trusted')));return;}
+  if(tab==='countries'){mount(...top.slice(0,-1),...countryPanels(scopes.filter(s=>s.Kind==='zones')));return;}
   if(tab==='automation'){
     const [activity,rules]=await Promise.all([data('firewall/automation',{exclude:state.exclude}),data('firewall/rules')]);
     const health=top.pop();

@@ -371,6 +371,7 @@ func TestFirewallAutomationDryRunAndEvidence(t *testing.T) {
 	if countActions("dry-run") != 1 || remote.posts.Load() != 0 || f.evaluations[0].Rules[0].Outcome != "IP cooldown active" {
 		t.Fatal("dry-run or cooldown failed")
 	}
+	rule.Duration = 0
 	rule.DryRun = false
 	body, _ = json.Marshal(rule)
 	if _, err = f.db.writer.Exec("UPDATE firewall_automation SET body=?; UPDATE firewall_audit SET time=0", body); err != nil {
@@ -396,6 +397,16 @@ func TestFirewallAutomationDryRunAndEvidence(t *testing.T) {
 	if remote.posts.Load() != 1 || countActions("automation") != 1 || f.evaluations[0].Rules[0].Outcome != "Block accepted by Cloudflare" {
 		t.Fatal("enabled automation failed")
 	}
+	var expires int64
+	if err := f.db.reader.QueryRow("SELECT expires FROM firewall_owned WHERE origin='automated'").Scan(&expires); err != nil || expires != 0 {
+		t.Fatalf("permanent expiry %d: %v", expires, err)
+	}
+	rule.Conditions = append(rule.Conditions, firewallCondition{Field: "occurrences", Minimum: 5})
+	d := f.evaluateRule(ctx, cfg, firewallSecrets{}, ip, rule, map[int]automationEvidence{}, reputation{}, false)
+	if d.Outcome != "Conditions not met" || len(d.Checks) != 3 || !d.Checks[0].Met || d.Checks[2].Met || d.Checks[2].Observed != "2" || d.Checks[2].Minimum != 5 {
+		t.Fatalf("missing evidence: %+v", d)
+	}
+
 }
 
 func TestFirewallActivityDegradesWithoutGroupedCounts(t *testing.T) {
