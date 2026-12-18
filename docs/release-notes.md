@@ -1,5 +1,11 @@
 # Traffic Monitor release notes
 
+## 0.4.9
+
+- Choose permanent IP blocks in firewall automation rules. Existing durations stay unchanged.
+- Expand automatic evaluations and IP previews to compare each condition with the observed traffic.
+- Manage Cloudflare country restrictions for all managed zones, one zone or specific hostnames. Grant Zone WAF Edit on the intended zones to enable changes.
+
 ## 0.4.8
 
 - Create and edit firewall automation rules in place. Failed saves keep the draft open.

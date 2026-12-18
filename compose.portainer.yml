@@ -1,6 +1,6 @@
 services:
   goaccess:
-    image: ${GOACCESS_IMAGE:-ghcr.io/anon666333/goaccess-for-nginxproxymanager:v0.4.8}
+    image: ${GOACCESS_IMAGE:-ghcr.io/anon666333/goaccess-for-nginxproxymanager:v0.4.9}
     restart: unless-stopped
     ports:
       - "${GOACCESS_BIND_IP:-127.0.0.1}:7880:7880"
